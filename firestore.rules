@@ -1,0 +1,806 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isNullableNumber(val) {
+      return val == null || val is number;
+    }
+
+    function isNullablePositivePrice(val) {
+      return val == null || (val is number && val > 0);
+    }
+
+    function isValidHttpsUrl(val) {
+      return val is string
+        && val.size() >= 8
+        && val.size() <= 512
+        && val.matches('^https://.*');
+    }
+
+    function isOptionalHttpsUrl(val) {
+      return val == null || isValidHttpsUrl(val);
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Helpers
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isNonEmptyString(data.email, 254)
+        && isOptionalString(data.displayName, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIndicator(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'name', 'pillar', 'agency', 'cadence',
+          'unitLabel', 'typicalReleaseEt', 'indicatorRole', 'summary', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'code', 'name', 'pillar', 'agency', 'cadence',
+          'unitLabel', 'typicalReleaseEt', 'indicatorRole', 'releaseContext',
+          'summary', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.code, 32)
+        && isNonEmptyString(data.name, 200)
+        && data.pillar in ['Labor Market', 'Inflation & Prices', 'Monetary Policy', 'Growth & Demand']
+        && isNonEmptyString(data.agency, 120)
+        && data.cadence in ['Weekly', 'Monthly', 'Quarterly', 'Scheduled Cycle']
+        && isNonEmptyString(data.unitLabel, 100)
+        && isNonEmptyString(data.typicalReleaseEt, 120)
+        && data.indicatorRole in ['Direct Release', 'Supporting Research Indicator']
+        && (!('releaseContext' in data) || isOptionalString(data.releaseContext, 160))
+        && isNonEmptyString(data.summary, 1000)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEconomicRelease(data) {
+      return data.keys().hasAll([
+          'id', 'indicatorId', 'indicatorCode', 'referencePeriod',
+          'scheduledReleaseUtc', 'sourcePublishedUtc', 'collectedUtc',
+          'actualValue', 'revisedFromValue', 'revisionNumber', 'latestRevisionId',
+          'unitLabel', 'releaseStatus', 'sourceUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'indicatorId', 'indicatorCode', 'referencePeriod',
+          'scheduledReleaseUtc', 'sourcePublishedUtc', 'collectedUtc',
+          'actualValue', 'revisedFromValue', 'revisionNumber', 'latestRevisionId',
+          'unitLabel', 'releaseStatus', 'sourceUrl', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.indicatorId)
+        && isNonEmptyString(data.indicatorCode, 32)
+        && isNonEmptyString(data.referencePeriod, 40)
+        && data.scheduledReleaseUtc is timestamp
+        && (data.sourcePublishedUtc == null || data.sourcePublishedUtc is timestamp)
+        && (data.collectedUtc == null || data.collectedUtc is timestamp)
+        && isNullableNumber(data.actualValue)
+        && isNullableNumber(data.revisedFromValue)
+        && data.revisionNumber is int
+        && data.revisionNumber >= 0
+        && (data.latestRevisionId == null || isValidId(data.latestRevisionId))
+        && isNonEmptyString(data.unitLabel, 100)
+        && data.releaseStatus in ['scheduled', 'released', 'revised', 'missing']
+        && (
+          (data.releaseStatus in ['scheduled', 'missing'] && data.actualValue == null)
+          || (data.releaseStatus in ['released', 'revised'] && data.actualValue != null)
+        )
+        && isOptionalHttpsUrl(data.sourceUrl)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReleaseRevision(data) {
+      return data.keys().hasAll([
+          'id', 'releaseId', 'indicatorId', 'revisionNumber',
+          'previousValue', 'newValue', 'sourcePublishedUtc',
+          'collectedUtc', 'sourceUrl', 'revisionNote', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'releaseId', 'indicatorId', 'revisionNumber',
+          'previousValue', 'newValue', 'sourcePublishedUtc',
+          'collectedUtc', 'sourceUrl', 'revisionNote', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.releaseId)
+        && isValidId(data.indicatorId)
+        && data.revisionNumber is int
+        && data.revisionNumber >= 1
+        && isNullableNumber(data.previousValue)
+        && isNullableNumber(data.newValue)
+        && data.newValue != null
+        && data.sourcePublishedUtc is timestamp
+        && data.collectedUtc is timestamp
+        && isValidHttpsUrl(data.sourceUrl)
+        && isOptionalString(data.revisionNote, 500)
+        && data.createdAt is timestamp;
+    }
+
+    function hasMatchingRevisionAfter(releaseId, nextRelease, prevRelease, revDoc) {
+      return revDoc.id == nextRelease.latestRevisionId
+        && revDoc.releaseId == releaseId
+        && revDoc.indicatorId == prevRelease.indicatorId
+        && revDoc.revisionNumber == nextRelease.revisionNumber
+        && revDoc.previousValue == prevRelease.actualValue
+        && revDoc.newValue == nextRelease.actualValue
+        && revDoc.createdAt == request.time;
+    }
+
+    function isValidResearchEvidence(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'indicatorId', 'title', 'sourceName',
+          'sourceUrl', 'sourcePublishedUtc', 'collectedUtc', 'excerpt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'indicatorId', 'releaseId', 'forecastId',
+          'title', 'sourceName', 'sourceUrl', 'sourcePublishedUtc',
+          'collectedUtc', 'excerpt', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidId(data.indicatorId)
+        && (!('releaseId' in data) || data.releaseId == null || isValidId(data.releaseId))
+        && (!('forecastId' in data) || data.forecastId == null || isValidId(data.forecastId))
+        && isNonEmptyString(data.title, 200)
+        && isNonEmptyString(data.sourceName, 120)
+        && isValidHttpsUrl(data.sourceUrl)
+        && (data.sourcePublishedUtc == null || data.sourcePublishedUtc is timestamp)
+        && data.collectedUtc is timestamp
+        && isNonEmptyString(data.excerpt, 2000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPreReleaseForecast(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'indicatorId', 'releaseId', 'referencePeriod',
+          'forecastValue', 'forecastRangeLow', 'forecastRangeHigh',
+          'economicBias', 'usdDirectionPrediction', 'usdPairScope',
+          'confidenceNote', 'lockState', 'createdAt', 'updatedAt', 'lockedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'indicatorId', 'releaseId', 'referencePeriod',
+          'forecastValue', 'forecastRangeLow', 'forecastRangeHigh',
+          'economicBias', 'usdDirectionPrediction', 'usdPairScope',
+          'confidenceNote', 'lockState', 'createdAt', 'updatedAt', 'lockedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidId(data.indicatorId)
+        && (data.releaseId == null || isValidId(data.releaseId))
+        && isNonEmptyString(data.referencePeriod, 40)
+        && isNullableNumber(data.forecastValue)
+        && isNullableNumber(data.forecastRangeLow)
+        && isNullableNumber(data.forecastRangeHigh)
+        && data.economicBias in ['above_consensus', 'inline', 'below_consensus', 'unspecified']
+        && data.usdDirectionPrediction in ['bullish', 'bearish', 'neutral']
+        && isNonEmptyString(data.usdPairScope, 40)
+        && isOptionalString(data.confidenceNote, 1500)
+        && data.lockState in ['draft', 'locked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (data.lockedAt == null || data.lockedAt is timestamp);
+    }
+
+    function isPreReleaseLockWindow(forecastData, releaseData) {
+      return releaseData.indicatorId == forecastData.indicatorId
+        && releaseData.referencePeriod == forecastData.referencePeriod
+        && releaseData.releaseStatus == 'scheduled'
+        && releaseData.actualValue == null
+        && request.time < releaseData.scheduledReleaseUtc;
+    }
+
+    function isValidMarketSnapshot(data, expectedTier) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'releaseId', 'indicatorId', 'pairSymbol',
+          'verificationStatus', 'sourceName', 'sourceUrl',
+          'releaseTimestampUtc', 'collectedUtc',
+          'priceAtRelease', 'priceAt15m', 'priceAt30m', 'priceAt1h', 'priceAt4h',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'releaseId', 'indicatorId', 'pairSymbol',
+          'verificationStatus', 'sourceName', 'sourceUrl',
+          'releaseTimestampUtc', 'collectedUtc',
+          'priceAtRelease', 'priceAt15m', 'priceAt30m', 'priceAt1h', 'priceAt4h',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (data.ownerUid == null || isValidId(data.ownerUid))
+        && isValidId(data.releaseId)
+        && isValidId(data.indicatorId)
+        && isNonEmptyString(data.pairSymbol, 24)
+        && data.verificationStatus == expectedTier
+        && isNonEmptyString(data.sourceName, 120)
+        && isValidHttpsUrl(data.sourceUrl)
+        && data.releaseTimestampUtc is timestamp
+        && data.collectedUtc is timestamp
+        && isNullablePositivePrice(data.priceAtRelease)
+        && isNullablePositivePrice(data.priceAt15m)
+        && isNullablePositivePrice(data.priceAt30m)
+        && isNullablePositivePrice(data.priceAt1h)
+        && isNullablePositivePrice(data.priceAt4h)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasImmutableExistingPrices(nextSnap, prevSnap) {
+      return (prevSnap.priceAtRelease == null || nextSnap.priceAtRelease == prevSnap.priceAtRelease)
+        && (prevSnap.priceAt15m == null || nextSnap.priceAt15m == prevSnap.priceAt15m)
+        && (prevSnap.priceAt30m == null || nextSnap.priceAt30m == prevSnap.priceAt30m)
+        && (prevSnap.priceAt1h == null || nextSnap.priceAt1h == prevSnap.priceAt1h)
+        && (prevSnap.priceAt4h == null || nextSnap.priceAt4h == prevSnap.priceAt4h);
+    }
+
+    function hasValidEvaluationSources(evalData, forecastData, releaseData) {
+      return forecastData.lockState == 'locked'
+        && forecastData.indicatorId == evalData.indicatorId
+        && releaseData.indicatorId == evalData.indicatorId
+        && forecastData.referencePeriod == releaseData.referencePeriod
+        && (forecastData.releaseId == null || forecastData.releaseId == evalData.releaseId)
+        && (
+          !(evalData.economicOutcome in ['correct', 'incorrect'])
+          || (releaseData.actualValue != null && forecastData.forecastValue != null)
+        );
+    }
+
+    function hasValidSnapshotHorizon(evalData, snapData) {
+      return snapData.releaseId == evalData.releaseId
+        && snapData.indicatorId == evalData.indicatorId
+        && (
+          !(evalData.usdReactionOutcome in ['correct', 'incorrect'])
+          || (
+            snapData.priceAtRelease != null
+            && (
+              (evalData.evaluationHorizon == '15m' && snapData.priceAt15m != null)
+              || (evalData.evaluationHorizon == '30m' && snapData.priceAt30m != null)
+              || (evalData.evaluationHorizon == '1h' && snapData.priceAt1h != null)
+              || (evalData.evaluationHorizon == '4h' && snapData.priceAt4h != null)
+            )
+          )
+        );
+    }
+
+    function isValidEvaluationRecord(data, expectedTier, expectedSource) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'forecastId', 'releaseId', 'snapshotSource',
+          'snapshotId', 'indicatorId', 'evaluationHorizon',
+          'economicOutcome', 'usdReactionOutcome', 'economicErrorAmount',
+          'usdHorizonChangePct', 'verificationTier', 'evaluationSource',
+          'evaluatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'forecastId', 'releaseId', 'snapshotSource',
+          'snapshotId', 'indicatorId', 'evaluationHorizon',
+          'economicOutcome', 'usdReactionOutcome', 'economicErrorAmount',
+          'usdHorizonChangePct', 'verificationTier', 'evaluationSource',
+          'evaluatedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidId(data.forecastId)
+        && isValidId(data.releaseId)
+        && data.snapshotSource in ['shared', 'personal']
+        && (data.snapshotId == null || isValidId(data.snapshotId))
+        && isValidId(data.indicatorId)
+        && data.evaluationHorizon in ['15m', '30m', '1h', '4h']
+        && data.economicOutcome in ['correct', 'incorrect', 'inconclusive', 'pending']
+        && data.usdReactionOutcome in ['correct', 'incorrect', 'inconclusive', 'pending']
+        && isNullableNumber(data.economicErrorAmount)
+        && (!(data.economicOutcome in ['correct', 'incorrect']) || data.economicErrorAmount != null)
+        && isNullableNumber(data.usdHorizonChangePct)
+        && (!(data.usdReactionOutcome in ['correct', 'incorrect']) || data.usdHorizonChangePct != null)
+        && data.verificationTier == expectedTier
+        && data.evaluationSource == expectedSource
+        && data.evaluatedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccuracySummary(data, expectedTier) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'indicatorScope', 'metricScope', 'verificationTier',
+          'totalEvaluated', 'correctCount', 'incorrectCount', 'inconclusiveCount',
+          'accuracyRate', 'lastComputedUtc', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'indicatorScope', 'metricScope', 'verificationTier',
+          'totalEvaluated', 'correctCount', 'incorrectCount', 'inconclusiveCount',
+          'accuracyRate', 'lastComputedUtc', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (data.ownerUid == null || isValidId(data.ownerUid))
+        && isValidId(data.indicatorScope)
+        && data.metricScope in ['economic_forecast', 'usd_reaction']
+        && data.verificationTier == expectedTier
+        && data.totalEvaluated is int && data.totalEvaluated >= 0
+        && data.correctCount is int && data.correctCount >= 0
+        && data.incorrectCount is int && data.incorrectCount >= 0
+        && data.inconclusiveCount is int && data.inconclusiveCount >= 0
+        && data.totalEvaluated == (data.correctCount + data.incorrectCount + data.inconclusiveCount)
+        && (
+          ((data.correctCount + data.incorrectCount) == 0 && data.accuracyRate == null)
+          || ((data.correctCount + data.incorrectCount) > 0 && data.accuracyRate is number && data.accuracyRate >= 0 && data.accuracyRate <= 1)
+        )
+        && data.lastComputedUtc is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // Admins: strictly read-own-marker; never writable or listable from clients
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Private User Profiles
+    match /users/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Official USD Indicator Definitions (22-indicator catalog)
+    match /indicators/{indicatorId} {
+      allow get: if isVerifiedUser() && isValidId(indicatorId);
+      allow list: if isVerifiedUser();
+      allow create: if isAdmin()
+        && isValidId(indicatorId)
+        && isValidIndicator(incoming())
+        && incoming().id == indicatorId
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(indicatorId)
+        && isValidIndicator(incoming())
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Official Economic Releases & Atomic Append-Only Revisions
+    match /economic_releases/{releaseId} {
+      allow get: if isVerifiedUser() && isValidId(releaseId);
+      allow list: if isVerifiedUser();
+
+      allow create: if isAdmin()
+        && isValidId(releaseId)
+        && isValidEconomicRelease(incoming())
+        && incoming().id == releaseId
+        && incoming().revisionNumber == 0
+        && incoming().revisedFromValue == null
+        && incoming().latestRevisionId == null
+        && incoming().releaseStatus in ['scheduled', 'released']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/indicators/$(incoming().indicatorId));
+
+      allow update: if isAdmin()
+        && isValidId(releaseId)
+        && isValidEconomicRelease(incoming())
+        && incoming().id == existing().id
+        && incoming().indicatorId == existing().indicatorId
+        && incoming().indicatorCode == existing().indicatorCode
+        && incoming().referencePeriod == existing().referencePeriod
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Initial release publication from scheduled/missing state
+          (
+            existing().releaseStatus in ['scheduled', 'missing']
+            && existing().actualValue == null
+            && incoming().releaseStatus == 'released'
+            && incoming().actualValue != null
+            && incoming().revisionNumber == 0
+            && incoming().revisedFromValue == null
+            && incoming().latestRevisionId == null
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'actualValue', 'sourcePublishedUtc', 'collectedUtc',
+              'releaseStatus', 'sourceUrl', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Mark scheduled release as missing (actualValue remains null)
+          (
+            existing().releaseStatus == 'scheduled'
+            && existing().actualValue == null
+            && incoming().releaseStatus == 'missing'
+            && incoming().actualValue == null
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'releaseStatus', 'collectedUtc', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 3: Official revision (requires atomic creation of /revisions/{revisionId})
+          (
+            existing().releaseStatus in ['released', 'revised']
+            && existing().actualValue != null
+            && incoming().releaseStatus == 'revised'
+            && incoming().actualValue != null
+            && incoming().revisedFromValue == existing().actualValue
+            && incoming().revisionNumber == existing().revisionNumber + 1
+            && incoming().latestRevisionId != null
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'actualValue', 'revisedFromValue', 'revisionNumber', 'latestRevisionId',
+              'sourcePublishedUtc', 'collectedUtc', 'releaseStatus', 'sourceUrl', 'updatedAt'
+            ])
+            && hasMatchingRevisionAfter(
+              releaseId,
+              incoming(),
+              existing(),
+              getAfter(/databases/$(database)/documents/economic_releases/$(releaseId)/revisions/$(incoming().latestRevisionId)).data
+            )
+          )
+        );
+
+      allow delete: if false;
+
+      match /revisions/{revisionId} {
+        allow get: if isVerifiedUser() && isValidId(releaseId) && isValidId(revisionId);
+        allow list: if isVerifiedUser() && isValidId(releaseId);
+        allow create: if isAdmin()
+          && isValidId(releaseId)
+          && isValidId(revisionId)
+          && isValidReleaseRevision(incoming())
+          && incoming().id == revisionId
+          && incoming().releaseId == releaseId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/economic_releases/$(releaseId))
+          && getAfter(/databases/$(database)/documents/economic_releases/$(releaseId)).data.latestRevisionId == revisionId
+          && getAfter(/databases/$(database)/documents/economic_releases/$(releaseId)).data.revisionNumber == incoming().revisionNumber
+          && getAfter(/databases/$(database)/documents/economic_releases/$(releaseId)).data.actualValue == incoming().newValue;
+        allow update, delete: if false;
+      }
+    }
+
+    // Supporting Research Evidence (Private per Researcher, Immutable)
+    match /research_evidence/{evidenceId} {
+      allow get: if isVerifiedUser() && isValidId(evidenceId)
+        && existing().ownerUid == request.auth.uid;
+      allow list: if isVerifiedUser()
+        && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(evidenceId)
+        && isValidResearchEvidence(incoming())
+        && incoming().id == evidenceId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/indicators/$(incoming().indicatorId));
+      allow update, delete: if false;
+    }
+
+    // Pre-Release Forecasts & USD Direction Predictions (Immutable once locked)
+    match /pre_release_forecasts/{forecastId} {
+      allow get: if isVerifiedUser() && isValidId(forecastId)
+        && (
+          existing().ownerUid == request.auth.uid
+          || (isAdmin() && existing().lockState == 'locked')
+        );
+      allow list: if isVerifiedUser()
+        && (
+          resource.data.ownerUid == request.auth.uid
+          || (isAdmin() && resource.data.lockState == 'locked')
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidId(forecastId)
+        && isValidPreReleaseForecast(incoming())
+        && incoming().id == forecastId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/indicators/$(incoming().indicatorId))
+        && (
+          (incoming().lockState == 'draft' && incoming().lockedAt == null)
+          || (
+            incoming().lockState == 'locked'
+            && incoming().lockedAt == request.time
+            && incoming().releaseId != null
+            && isPreReleaseLockWindow(
+              incoming(),
+              get(/databases/$(database)/documents/economic_releases/$(incoming().releaseId)).data
+            )
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(forecastId)
+        && isValidPreReleaseForecast(incoming())
+        && existing().ownerUid == request.auth.uid
+        && existing().lockState == 'draft'
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().indicatorId == existing().indicatorId
+        && incoming().referencePeriod == existing().referencePeriod
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().lockState == 'draft'
+            && incoming().lockedAt == null
+            && incoming().releaseId == existing().releaseId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'forecastValue', 'forecastRangeLow', 'forecastRangeHigh',
+              'economicBias', 'usdDirectionPrediction', 'usdPairScope',
+              'confidenceNote', 'updatedAt'
+            ])
+          )
+          || (
+            incoming().lockState == 'draft'
+            && incoming().lockedAt == null
+            && existing().releaseId == null
+            && incoming().releaseId != null
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'releaseId', 'updatedAt'
+            ])
+            && isPreReleaseLockWindow(
+              incoming(),
+              get(/databases/$(database)/documents/economic_releases/$(incoming().releaseId)).data
+            )
+          )
+          || (
+            incoming().lockState == 'locked'
+            && incoming().lockedAt == request.time
+            && incoming().releaseId == existing().releaseId
+            && incoming().releaseId != null
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lockState', 'lockedAt', 'updatedAt'
+            ])
+            && isPreReleaseLockWindow(
+              incoming(),
+              get(/databases/$(database)/documents/economic_releases/$(incoming().releaseId)).data
+            )
+          )
+        );
+
+      // Only drafts can be deleted; locked predictions are permanently preserved
+      allow delete: if isVerifiedUser()
+        && isValidId(forecastId)
+        && existing().ownerUid == request.auth.uid
+        && existing().lockState == 'draft';
+    }
+
+    // Shared Verified Market Snapshots (Admin Write / Verified User Read)
+    match /shared_market_snapshots/{snapshotId} {
+      allow get: if isVerifiedUser() && isValidId(snapshotId);
+      allow list: if isVerifiedUser();
+      allow create: if isAdmin()
+        && isValidId(snapshotId)
+        && isValidMarketSnapshot(incoming(), 'admin_verified')
+        && incoming().id == snapshotId
+        && incoming().ownerUid == null
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/economic_releases/$(incoming().releaseId));
+      allow update: if isAdmin()
+        && isValidId(snapshotId)
+        && isValidMarketSnapshot(incoming(), 'admin_verified')
+        && incoming().id == existing().id
+        && incoming().ownerUid == null
+        && incoming().releaseId == existing().releaseId
+        && incoming().indicatorId == existing().indicatorId
+        && incoming().pairSymbol == existing().pairSymbol
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && hasImmutableExistingPrices(incoming(), existing());
+      allow delete: if false;
+    }
+
+    // Personal Unverified Market Snapshots (Researcher-Owned)
+    match /personal_market_snapshots/{snapshotId} {
+      allow get: if isVerifiedUser() && isValidId(snapshotId)
+        && existing().ownerUid == request.auth.uid;
+      allow list: if isVerifiedUser()
+        && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(snapshotId)
+        && isValidMarketSnapshot(incoming(), 'personal_unverified')
+        && incoming().id == snapshotId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/economic_releases/$(incoming().releaseId));
+      allow update: if isVerifiedUser()
+        && isValidId(snapshotId)
+        && isValidMarketSnapshot(incoming(), 'personal_unverified')
+        && existing().ownerUid == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().releaseId == existing().releaseId
+        && incoming().indicatorId == existing().indicatorId
+        && incoming().pairSymbol == existing().pairSymbol
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && hasImmutableExistingPrices(incoming(), existing());
+      allow delete: if false;
+    }
+
+    // Personal Client-Computed Evaluations (Never labeled verified)
+    match /personal_evaluations/{evaluationId} {
+      allow get: if isVerifiedUser() && isValidId(evaluationId)
+        && existing().ownerUid == request.auth.uid;
+      allow list: if isVerifiedUser()
+        && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(evaluationId)
+        && isValidEvaluationRecord(incoming(), 'personal_unverified', 'client_browser')
+        && incoming().id == evaluationId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().evaluatedAt == request.time
+        && get(/databases/$(database)/documents/pre_release_forecasts/$(incoming().forecastId)).data.ownerUid == request.auth.uid
+        && hasValidEvaluationSources(
+          incoming(),
+          get(/databases/$(database)/documents/pre_release_forecasts/$(incoming().forecastId)).data,
+          get(/databases/$(database)/documents/economic_releases/$(incoming().releaseId)).data
+        )
+        && (
+          !(incoming().usdReactionOutcome in ['correct', 'incorrect'])
+          || (
+            incoming().snapshotId != null
+            && (
+              (
+                incoming().snapshotSource == 'shared'
+                && hasValidSnapshotHorizon(
+                  incoming(),
+                  get(/databases/$(database)/documents/shared_market_snapshots/$(incoming().snapshotId)).data
+                )
+              )
+              || (
+                incoming().snapshotSource == 'personal'
+                && get(/databases/$(database)/documents/personal_market_snapshots/$(incoming().snapshotId)).data.ownerUid == request.auth.uid
+                && hasValidSnapshotHorizon(
+                  incoming(),
+                  get(/databases/$(database)/documents/personal_market_snapshots/$(incoming().snapshotId)).data
+                )
+              )
+            )
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    // Personal Accuracy Summaries (Scoped to Owner, Never Verified)
+    match /personal_accuracy_summaries/{summaryId} {
+      allow get: if isVerifiedUser() && isValidId(summaryId)
+        && existing().ownerUid == request.auth.uid;
+      allow list: if isVerifiedUser()
+        && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(summaryId)
+        && isValidAccuracySummary(incoming(), 'personal_unverified')
+        && incoming().id == summaryId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(summaryId)
+        && isValidAccuracySummary(incoming(), 'personal_unverified')
+        && existing().ownerUid == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().indicatorScope == existing().indicatorScope
+        && incoming().metricScope == existing().metricScope
+        && incoming().verificationTier == existing().verificationTier
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Admin-Verified Outcomes & Accuracy Summaries (Audit-Locked)
+    match /verified_outcomes/{outcomeId} {
+      allow get: if isVerifiedUser() && isValidId(outcomeId);
+      allow list: if isVerifiedUser();
+      allow create: if isAdmin()
+        && isValidId(outcomeId)
+        && isValidEvaluationRecord(incoming(), 'admin_verified', 'admin_audit')
+        && incoming().id == outcomeId
+        && incoming().ownerUid == get(/databases/$(database)/documents/pre_release_forecasts/$(incoming().forecastId)).data.ownerUid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().evaluatedAt == request.time
+        && hasValidEvaluationSources(
+          incoming(),
+          get(/databases/$(database)/documents/pre_release_forecasts/$(incoming().forecastId)).data,
+          get(/databases/$(database)/documents/economic_releases/$(incoming().releaseId)).data
+        )
+        && (
+          !(incoming().usdReactionOutcome in ['correct', 'incorrect'])
+          || (
+            incoming().snapshotId != null
+            && incoming().snapshotSource == 'shared'
+            && hasValidSnapshotHorizon(
+              incoming(),
+              get(/databases/$(database)/documents/shared_market_snapshots/$(incoming().snapshotId)).data
+            )
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /verified_accuracy_summaries/{summaryId} {
+      allow get: if isVerifiedUser() && isValidId(summaryId);
+      allow list: if isVerifiedUser();
+      allow create: if isAdmin()
+        && isValidId(summaryId)
+        && isValidAccuracySummary(incoming(), 'admin_verified')
+        && incoming().id == summaryId
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(summaryId)
+        && isValidAccuracySummary(incoming(), 'admin_verified')
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().indicatorScope == existing().indicatorScope
+        && incoming().metricScope == existing().metricScope
+        && incoming().verificationTier == existing().verificationTier
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

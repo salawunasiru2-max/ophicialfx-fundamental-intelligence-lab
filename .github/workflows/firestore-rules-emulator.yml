@@ -1,0 +1,79 @@
+name: Firestore Security Rules Emulator Tests
+
+on:
+  pull_request:
+    paths:
+      - 'firestore.rules'
+      - 'firestore.rules.test.ts'
+      - 'firebase.emulator.json'
+      - 'tsconfig.rules.test.json'
+      - 'eslint.config.mjs'
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/workflows/firestore-rules-emulator.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firestore-rules-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firestore-rules-emulator:
+    name: Run Firestore Emulator Rules Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Java 21 (Temurin) for Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install project dependencies from lockfile
+        run: bun install --frozen-lockfile
+
+      - name: Install Firebase CLI
+        run: npm install -g firebase-tools@15.38.1
+
+      - name: Check runtime versions
+        run: |
+          java -version
+          node -v
+          firebase --version
+
+      - name: Lint Firestore security rules and type-check rules tests
+        run: |
+          npx eslint firestore.rules
+          npx tsc -p tsconfig.rules.test.json --noEmit
+
+      - name: Run Firestore Emulator and Rules Test Suite
+        env:
+          GCLOUD_PROJECT: demo-ophicialfx-stage2-rules-test
+        run: |
+          set -o pipefail
+          firebase emulators:exec --only firestore --config firebase.emulator.json "npx vitest run firestore.rules.test.ts" 2>&1 | tee "${RUNNER_TEMP}/firestore-emulator-test.log"
+
+      - name: Upload Firestore Emulator test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firestore-emulator-rules-test-log
+          path: ${{ runner.TEMP }}/firestore-emulator-test.log
+          retention-days: 14

@@ -1,0 +1,632 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  AccuracySummaryDoc,
+  EvaluationRecordDoc,
+  MarketSnapshotDoc,
+  PreReleaseForecastDoc,
+  UserProfileDoc,
+} from '../../types/macro';
+import {
+  aggregateAccuracySummaries,
+  buildAccuracySummaryId,
+  buildRevisionAwareEvaluationId,
+  DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
+  extractSnapshotPriceForHorizon,
+  parseRevisionAwareEvaluationId,
+  scoreEconomicForecast,
+  scoreUsdMarketReaction,
+  USD_REACTION_HORIZON_MS,
+} from '../forecastScoringEngine';
+
+const RELEASE_UTC_MS = Date.UTC(2026, 10, 6, 13, 30, 0); // 2026-11-06T13:30:00Z
+
+describe('forecastScoringEngine — Domain Contracts & Pure Scoring', () => {
+  describe('Firestore contract type parity', () => {
+    it('supports all required schema fields on UserProfileDoc, PreReleaseForecastDoc, MarketSnapshotDoc, EvaluationRecordDoc, and AccuracySummaryDoc', () => {
+      const mockTs = { toMillis: () => RELEASE_UTC_MS } as unknown as PreReleaseForecastDoc['createdAt'];
+
+      const profile: UserProfileDoc = {
+        uid: 'user_1',
+        email: 'researcher@example.com',
+        displayName: 'Macro Researcher',
+        createdAt: mockTs,
+        updatedAt: mockTs,
+      };
+      const forecast: PreReleaseForecastDoc = {
+        id: 'user_1__usd-nfp__2026-11',
+        ownerUid: 'user_1',
+        indicatorId: 'usd-nfp',
+        releaseId: 'usd-nfp__2026-11',
+        referencePeriod: '2026-11',
+        forecastValue: 205,
+        forecastRangeLow: 185,
+        forecastRangeHigh: 225,
+        economicBias: 'above_consensus',
+        usdDirectionPrediction: 'bullish',
+        usdPairScope: 'DXY',
+        confidenceNote: 'Claims supportive.',
+        lockState: 'locked',
+        createdAt: mockTs,
+        updatedAt: mockTs,
+        lockedAt: mockTs,
+      };
+      const snapshot: MarketSnapshotDoc = {
+        id: 'usd-nfp__2026-11__DXY',
+        ownerUid: null,
+        releaseId: 'usd-nfp__2026-11',
+        indicatorId: 'usd-nfp',
+        pairSymbol: 'DXY',
+        verificationStatus: 'admin_verified',
+        sourceName: 'Verified Reference Feed',
+        sourceUrl: 'https://example.org/dxy',
+        releaseTimestampUtc: mockTs,
+        collectedUtc: mockTs,
+        priceAtRelease: 104.25,
+        priceAt15m: 104.62,
+        priceAt30m: 104.7,
+        priceAt1h: 104.58,
+        priceAt4h: 104.81,
+        createdAt: mockTs,
+        updatedAt: mockTs,
+      };
+      const evalDoc: EvaluationRecordDoc = {
+        id: 'user_1__usd-nfp__2026-11__rev0__15m',
+        ownerUid: 'user_1',
+        forecastId: forecast.id,
+        releaseId: 'usd-nfp__2026-11',
+        snapshotSource: 'shared',
+        snapshotId: snapshot.id,
+        indicatorId: 'usd-nfp',
+        evaluationHorizon: '15m',
+        economicOutcome: 'correct',
+        usdReactionOutcome: 'correct',
+        economicErrorAmount: 10,
+        usdHorizonChangePct: 0.3549,
+        verificationTier: 'admin_verified',
+        evaluationSource: 'admin_audit',
+        evaluatedAt: mockTs,
+        createdAt: mockTs,
+        updatedAt: mockTs,
+      };
+      const summaryDoc: AccuracySummaryDoc = {
+        id: 'verified__shared__usd-nfp__economic_forecast',
+        ownerUid: null,
+        indicatorScope: 'usd-nfp',
+        metricScope: 'economic_forecast',
+        verificationTier: 'admin_verified',
+        totalEvaluated: 1,
+        correctCount: 1,
+        incorrectCount: 0,
+        inconclusiveCount: 0,
+        accuracyRate: 1,
+        lastComputedUtc: mockTs,
+        updatedAt: mockTs,
+      };
+
+      expect(profile.uid).toBe('user_1');
+      expect(forecast.lockState).toBe('locked');
+      expect(snapshot.verificationStatus).toBe('admin_verified');
+      expect(evalDoc.evaluationHorizon).toBe('15m');
+      expect(summaryDoc.accuracyRate).toBe(1);
+    });
+  });
+
+  describe('Point and range economic forecast scoring', () => {
+    it('scores point forecasts using exact match and explicit positive tolerance', () => {
+      const exactHit = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 5.25,
+        forecastRangeLow: null,
+        forecastRangeHigh: null,
+        actualValue: 5.25,
+        releaseStatus: 'released',
+      });
+      expect(exactHit.outcome).toBe('correct');
+      expect(exactHit.scoringModeUsed).toBe('point');
+      expect(exactHit.economicErrorAmount).toBe(0);
+      expect(exactHit.absoluteErrorAmount).toBe(0);
+
+      const exactMiss = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 205,
+        forecastRangeLow: null,
+        forecastRangeHigh: null,
+        actualValue: 215,
+        releaseStatus: 'released',
+      });
+      expect(exactMiss.outcome).toBe('incorrect');
+      expect(exactMiss.economicErrorAmount).toBe(10);
+      expect(exactMiss.absoluteErrorAmount).toBe(10);
+
+      const toleranceBoundaryHit = scoreEconomicForecast(
+        {
+          lockState: 'locked',
+          forecastValue: 205,
+          forecastRangeLow: null,
+          forecastRangeHigh: null,
+          actualValue: 215,
+          releaseStatus: 'released',
+        },
+        { mode: 'point', pointTolerance: 10 },
+      );
+      expect(toleranceBoundaryHit.outcome).toBe('correct');
+      expect(toleranceBoundaryHit.appliedPointTolerance).toBe(10);
+    });
+
+    it('scores range forecasts inclusively at lower and upper bounds and strictly outside bounds', () => {
+      const base = {
+        lockState: 'locked' as const,
+        forecastValue: 205,
+        forecastRangeLow: 185,
+        forecastRangeHigh: 225,
+        releaseStatus: 'released' as const,
+      };
+
+      const lowEdge = scoreEconomicForecast({ ...base, actualValue: 185 });
+      expect(lowEdge.outcome).toBe('correct');
+      expect(lowEdge.scoringModeUsed).toBe('range');
+      expect(lowEdge.rangeBoundaryDistance).toBe(0);
+      expect(lowEdge.economicErrorAmount).toBe(-20);
+
+      const highEdge = scoreEconomicForecast({ ...base, actualValue: 225 });
+      expect(highEdge.outcome).toBe('correct');
+      expect(highEdge.rangeBoundaryDistance).toBe(0);
+      expect(highEdge.economicErrorAmount).toBe(20);
+
+      const belowLow = scoreEconomicForecast({ ...base, actualValue: 184.9 });
+      expect(belowLow.outcome).toBe('incorrect');
+      expect(belowLow.rangeBoundaryDistance).toBeCloseTo(-0.1, 8);
+
+      const aboveHigh = scoreEconomicForecast({ ...base, actualValue: 225.1 });
+      expect(aboveHigh.outcome).toBe('incorrect');
+      expect(aboveHigh.rangeBoundaryDistance).toBeCloseTo(0.1, 8);
+    });
+
+    it('supports pure range forecasts without point forecastValue while flagging Firestore rule compatibility', () => {
+      const pureRangeHit = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: null,
+        forecastRangeLow: 185,
+        forecastRangeHigh: 225,
+        actualValue: 200,
+        releaseStatus: 'released',
+      });
+      expect(pureRangeHit.outcome).toBe('correct');
+      expect(pureRangeHit.economicErrorAmount).toBeNull();
+      expect(pureRangeHit.firestoreRulesPersistableAsScored).toBe(false);
+
+      const strictRuleMode = scoreEconomicForecast(
+        {
+          lockState: 'locked',
+          forecastValue: null,
+          forecastRangeLow: 185,
+          forecastRangeHigh: 225,
+          actualValue: 200,
+          releaseStatus: 'released',
+        },
+        { allowRangeWithoutPointValue: false },
+      );
+      expect(strictRuleMode.outcome).toBe('inconclusive');
+      expect(strictRuleMode.reason).toBe('missing_forecast_value');
+    });
+
+    it('preserves valid numeric 0 forecasts, actuals, and range bounds without treating 0 as missing', () => {
+      const zeroCpi = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 0,
+        forecastRangeLow: -0.1,
+        forecastRangeHigh: 0.1,
+        actualValue: 0,
+        releaseStatus: 'released',
+      });
+      expect(zeroCpi.outcome).toBe('correct');
+      expect(zeroCpi.economicErrorAmount).toBe(0);
+      expect(zeroCpi.absoluteErrorAmount).toBe(0);
+      expect(zeroCpi.rangeBoundaryDistance).toBe(0);
+
+      const zeroLowerBoundMiss = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 0.1,
+        forecastRangeLow: 0,
+        forecastRangeHigh: 0.2,
+        actualValue: 0,
+        releaseStatus: 'released',
+      });
+      expect(zeroLowerBoundMiss.outcome).toBe('correct');
+      expect(zeroLowerBoundMiss.economicErrorAmount).toBe(-0.1);
+    });
+
+    it('keeps pending scheduled releases pending and missing actual/forecast/draft records inconclusive', () => {
+      const pendingScheduled = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 205,
+        forecastRangeLow: 185,
+        forecastRangeHigh: 225,
+        actualValue: null,
+        releaseStatus: 'scheduled',
+      });
+      expect(pendingScheduled.outcome).toBe('pending');
+      expect(pendingScheduled.economicErrorAmount).toBeNull();
+
+      const missingActual = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 0,
+        forecastRangeLow: null,
+        forecastRangeHigh: null,
+        actualValue: null,
+        releaseStatus: 'missing',
+      });
+      expect(missingActual.outcome).toBe('inconclusive');
+      expect(missingActual.reason).toBe('missing_actual_value');
+      expect(missingActual.economicErrorAmount).toBeNull();
+
+      const missingForecast = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: null,
+        forecastRangeLow: null,
+        forecastRangeHigh: null,
+        actualValue: 0,
+        releaseStatus: 'released',
+      });
+      expect(missingForecast.outcome).toBe('inconclusive');
+      expect(missingForecast.reason).toBe('missing_forecast_value');
+      expect(missingForecast.economicErrorAmount).toBeNull();
+
+      const unlockedDraft = scoreEconomicForecast({
+        lockState: 'draft',
+        forecastValue: 215,
+        forecastRangeLow: 200,
+        forecastRangeHigh: 230,
+        actualValue: 215,
+        releaseStatus: 'released',
+      });
+      expect(unlockedDraft.outcome).toBe('inconclusive');
+      expect(unlockedDraft.reason).toBe('forecast_not_locked');
+
+      const invertedRange = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 200,
+        forecastRangeLow: 225,
+        forecastRangeHigh: 185,
+        actualValue: 205,
+        releaseStatus: 'released',
+      });
+      expect(invertedRange.outcome).toBe('inconclusive');
+      expect(invertedRange.reason).toBe('invalid_forecast_range');
+    });
+  });
+
+  describe('USD market reaction scoring across 15m, 30m, 1h, and 4h horizons', () => {
+    const snapshotPrices = {
+      priceAtRelease: 100,
+      priceAt15m: 100.35, // +0.35% (bullish USD)
+      priceAt30m: 99.8, // -0.20% (bearish USD)
+      priceAt1h: 100.05, // +0.05% (exactly at default neutral deadband)
+      priceAt4h: 100.051, // +0.051% (strictly above neutral deadband => bullish USD)
+    };
+
+    it('scores bullish, bearish, and neutral classifications across all 4 horizons on DXY', () => {
+      const elapsedAfter4h = RELEASE_UTC_MS + USD_REACTION_HORIZON_MS['4h'];
+
+      const r15m = scoreUsdMarketReaction({
+        lockState: 'locked',
+        usdDirectionPrediction: 'bullish',
+        pairSymbol: 'DXY',
+        horizon: '15m',
+        releaseTimestampUtcMs: RELEASE_UTC_MS,
+        evaluationAsOfUtcMs: elapsedAfter4h,
+        ...extractSnapshotPriceForHorizon(snapshotPrices, '15m'),
+      });
+      expect(r15m.outcome).toBe('correct');
+      expect(r15m.observedUsdDirection).toBe('bullish');
+      expect(r15m.usdHorizonChangePct).toBeCloseTo(0.35, 8);
+      expect(r15m.appliedNeutralDeadbandPct).toBe(
+        DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
+      );
+
+      const r30m = scoreUsdMarketReaction({
+        lockState: 'locked',
+        usdDirectionPrediction: 'bearish',
+        pairSymbol: 'DXY',
+        horizon: '30m',
+        releaseTimestampUtcMs: RELEASE_UTC_MS,
+        evaluationAsOfUtcMs: elapsedAfter4h,
+        ...extractSnapshotPriceForHorizon(snapshotPrices, '30m'),
+      });
+      expect(r30m.outcome).toBe('correct');
+      expect(r30m.observedUsdDirection).toBe('bearish');
+      expect(r30m.usdHorizonChangePct).toBeCloseTo(-0.2, 8);
+
+      const r1hBoundaryNeutral = scoreUsdMarketReaction({
+        lockState: 'locked',
+        usdDirectionPrediction: 'neutral',
+        pairSymbol: 'DXY',
+        horizon: '1h',
+        releaseTimestampUtcMs: RELEASE_UTC_MS,
+        evaluationAsOfUtcMs: elapsedAfter4h,
+        ...extractSnapshotPriceForHorizon(snapshotPrices, '1h'),
+      });
+      expect(r1hBoundaryNeutral.outcome).toBe('correct');
+      expect(r1hBoundaryNeutral.observedUsdDirection).toBe('neutral');
+      expect(r1hBoundaryNeutral.usdHorizonChangePct).toBeCloseTo(0.05, 8);
+
+      const r4hAboveDeadband = scoreUsdMarketReaction({
+        lockState: 'locked',
+        usdDirectionPrediction: 'neutral',
+        pairSymbol: 'DXY',
+        horizon: '4h',
+        releaseTimestampUtcMs: RELEASE_UTC_MS,
+        evaluationAsOfUtcMs: elapsedAfter4h,
+        ...extractSnapshotPriceForHorizon(snapshotPrices, '4h'),
+      });
+      expect(r4hAboveDeadband.outcome).toBe('incorrect');
+      expect(r4hAboveDeadband.observedUsdDirection).toBe('bullish');
+    });
+
+    it('correctly inverts USD direction for USD-quote pairs like EURUSD while keeping raw pair change accurate', () => {
+      const elapsedAfter15m = RELEASE_UTC_MS + USD_REACTION_HORIZON_MS['15m'];
+
+      // EURUSD drops from 1.0800 to 1.0746 (-0.50%) => USD strengthened => bullish USD
+      const eurusdDrop = scoreUsdMarketReaction({
+        lockState: 'locked',
+        usdDirectionPrediction: 'bullish',
+        pairSymbol: 'EURUSD',
+        horizon: '15m',
+        releaseTimestampUtcMs: RELEASE_UTC_MS,
+        evaluationAsOfUtcMs: elapsedAfter15m,
+        priceAtRelease: 1.08,
+        priceAtHorizon: 1.0746,
+      });
+      expect(eurusdDrop.outcome).toBe('correct');
+      expect(eurusdDrop.observedUsdDirection).toBe('bullish');
+      expect(eurusdDrop.usdHorizonChangePct).toBeCloseTo(-0.5, 8);
+      expect(eurusdDrop.usdEffectiveChangePct).toBeCloseTo(0.5, 8);
+      expect(eurusdDrop.appliedQuoteConvention).toBe('usd_weakens_with_price');
+    });
+
+    it('returns pending when a horizon has not elapsed yet', () => {
+      // Only 20 minutes after release => 15m elapsed, 30m/1h/4h still pending
+      const at20m = RELEASE_UTC_MS + 20 * 60 * 1000;
+
+      const elapsed15m = scoreUsdMarketReaction({
+        lockState: 'locked',
+        usdDirectionPrediction: 'bullish',
+        pairSymbol: 'DXY',
+        horizon: '15m',
+        releaseTimestampUtcMs: RELEASE_UTC_MS,
+        evaluationAsOfUtcMs: at20m,
+        priceAtRelease: 100,
+        priceAtHorizon: 100.4,
+      });
+      expect(elapsed15m.outcome).toBe('correct');
+
+      for (const pendingHorizon of ['30m', '1h', '4h'] as const) {
+        const res = scoreUsdMarketReaction({
+          lockState: 'locked',
+          usdDirectionPrediction: 'bullish',
+          pairSymbol: 'DXY',
+          horizon: pendingHorizon,
+          releaseTimestampUtcMs: RELEASE_UTC_MS,
+          evaluationAsOfUtcMs: at20m,
+          priceAtRelease: 100,
+          priceAtHorizon: null,
+        });
+        expect(res.outcome).toBe('pending');
+        expect(res.reason).toBe('horizon_not_elapsed');
+        expect(res.usdHorizonChangePct).toBeNull();
+      }
+    });
+
+    it('never uses zero reference price as denominator and never fabricates missing prices', () => {
+      const elapsedAfter15m = RELEASE_UTC_MS + USD_REACTION_HORIZON_MS['15m'];
+
+      const zeroReleasePrice = scoreUsdMarketReaction({
+        lockState: 'locked',
+        usdDirectionPrediction: 'bullish',
+        pairSymbol: 'DXY',
+        horizon: '15m',
+        releaseTimestampUtcMs: RELEASE_UTC_MS,
+        evaluationAsOfUtcMs: elapsedAfter15m,
+        priceAtRelease: 0,
+        priceAtHorizon: 104.5,
+      });
+      expect(zeroReleasePrice.outcome).toBe('inconclusive');
+      expect(zeroReleasePrice.reason).toBe('non_positive_reference_price');
+      expect(zeroReleasePrice.usdHorizonChangePct).toBeNull();
+
+      const missingHorizonPrice = scoreUsdMarketReaction({
+        lockState: 'locked',
+        usdDirectionPrediction: 'bullish',
+        pairSymbol: 'DXY',
+        horizon: '15m',
+        releaseTimestampUtcMs: RELEASE_UTC_MS,
+        evaluationAsOfUtcMs: elapsedAfter15m,
+        priceAtRelease: 104.25,
+        priceAtHorizon: null,
+      });
+      expect(missingHorizonPrice.outcome).toBe('inconclusive');
+      expect(missingHorizonPrice.reason).toBe('missing_horizon_price');
+      expect(missingHorizonPrice.usdHorizonChangePct).toBeNull();
+
+      const unknownSymbol = scoreUsdMarketReaction({
+        lockState: 'locked',
+        usdDirectionPrediction: 'bullish',
+        pairSymbol: 'BTCXYZ',
+        horizon: '15m',
+        releaseTimestampUtcMs: RELEASE_UTC_MS,
+        evaluationAsOfUtcMs: elapsedAfter15m,
+        priceAtRelease: 100,
+        priceAtHorizon: 101,
+      });
+      expect(unknownSymbol.outcome).toBe('inconclusive');
+      expect(unknownSymbol.reason).toBe('unknown_pair_convention');
+      expect(unknownSymbol.usdHorizonChangePct).toBeNull();
+    });
+  });
+
+  describe('Revision-aware IDs & separated accuracy aggregation', () => {
+    it('creates distinct valid Firestore IDs per revision and horizon and parses them back', () => {
+      const idRev0 = buildRevisionAwareEvaluationId({
+        forecastId: 'userA__usd-nfp__2026-11',
+        releaseId: 'usd-nfp__2026-11',
+        revisionNumber: 0,
+        horizon: '15m',
+      });
+      const idRev1 = buildRevisionAwareEvaluationId({
+        forecastId: 'userA__usd-nfp__2026-11',
+        releaseId: 'usd-nfp__2026-11',
+        revisionNumber: 1,
+        horizon: '15m',
+      });
+      const idRev1_1h = buildRevisionAwareEvaluationId({
+        forecastId: 'userA__usd-nfp__2026-11',
+        releaseId: 'usd-nfp__2026-11',
+        revisionNumber: 1,
+        horizon: '1h',
+      });
+
+      expect(idRev0).toBe('userA__usd-nfp__2026-11__rev0__15m');
+      expect(idRev1).toBe('userA__usd-nfp__2026-11__rev1__15m');
+      expect(idRev1).not.toBe(idRev0);
+      expect(idRev1_1h).not.toBe(idRev1);
+
+      expect(parseRevisionAwareEvaluationId(idRev1_1h)).toEqual({
+        forecastId: 'userA__usd-nfp__2026-11',
+        revisionNumber: 1,
+        horizon: '1h',
+      });
+
+      expect(() =>
+        buildRevisionAwareEvaluationId({
+          forecastId: 'bad/id',
+          releaseId: 'usd-nfp__2026-11',
+          revisionNumber: 0,
+          horizon: '15m',
+        }),
+      ).toThrow();
+      expect(() =>
+        buildRevisionAwareEvaluationId({
+          forecastId: 'userA__usd-nfp__2026-11',
+          releaseId: 'usd-nfp__2026-11',
+          revisionNumber: -1,
+          horizon: '15m',
+        }),
+      ).toThrow();
+    });
+
+    it('separates economic vs USD accuracy by indicator, horizon, and tier, deduplicates multi-horizon/revised evaluations, and excludes pending/inconclusive from rate denominator', () => {
+      const summaries = aggregateAccuracySummaries([
+        // Same forecast evaluated at 15m and 30m in rev0, then revised in rev1 at 15m
+        {
+          id: 'userA__usd-nfp__2026-11__rev0__15m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-nfp__2026-11',
+          releaseId: 'usd-nfp__2026-11',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '15m',
+          economicOutcome: 'correct',
+          usdReactionOutcome: 'incorrect',
+          verificationTier: 'admin_verified',
+        },
+        {
+          id: 'userA__usd-nfp__2026-11__rev0__30m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-nfp__2026-11',
+          releaseId: 'usd-nfp__2026-11',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '30m',
+          economicOutcome: 'correct',
+          usdReactionOutcome: 'correct',
+          verificationTier: 'admin_verified',
+        },
+        // Revision 1 flips NFP economic outcome from correct -> incorrect at 15m
+        {
+          id: 'userA__usd-nfp__2026-11__rev1__15m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-nfp__2026-11',
+          releaseId: 'usd-nfp__2026-11',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '15m',
+          economicOutcome: 'incorrect',
+          usdReactionOutcome: 'correct',
+          verificationTier: 'admin_verified',
+        },
+        // Pending scheduled forecast (must not distort inconclusiveCount or accuracyRate)
+        {
+          id: 'userA__usd-cpi-core__2026-12__rev0__15m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-cpi-core__2026-12',
+          releaseId: 'usd-cpi-core__2026-12',
+          indicatorId: 'usd-cpi-core',
+          evaluationHorizon: '15m',
+          economicOutcome: 'pending',
+          usdReactionOutcome: 'pending',
+          verificationTier: 'admin_verified',
+        },
+        // Personal unverified tier (must never mix with admin_verified)
+        {
+          id: 'userA__usd-nfp__2026-10__rev0__15m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-nfp__2026-10',
+          releaseId: 'usd-nfp__2026-10',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '15m',
+          economicOutcome: 'inconclusive',
+          usdReactionOutcome: 'inconclusive',
+          verificationTier: 'personal_unverified',
+        },
+      ]);
+
+      const verifiedNfpEcon = summaries.find(
+        (b) =>
+          b.summaryId ===
+          buildAccuracySummaryId({
+            verificationTier: 'admin_verified',
+            ownerUid: null,
+            indicatorScope: 'usd-nfp',
+            metricScope: 'economic_forecast',
+            horizonScope: 'release',
+          }),
+      );
+      expect(verifiedNfpEcon).toBeDefined();
+      // Only 1 forecast for usd-nfp__2026-11, latest rev1 => incorrect
+      expect(verifiedNfpEcon?.totalEvaluated).toBe(1);
+      expect(verifiedNfpEcon?.correctCount).toBe(0);
+      expect(verifiedNfpEcon?.incorrectCount).toBe(1);
+      expect(verifiedNfpEcon?.accuracyRate).toBe(0);
+
+      const verifiedNfp15mUsd = summaries.find(
+        (b) =>
+          b.summaryId === 'verified__shared__usd-nfp__usd_reaction__15m',
+      );
+      expect(verifiedNfp15mUsd?.totalEvaluated).toBe(1);
+      expect(verifiedNfp15mUsd?.correctCount).toBe(1); // rev1 15m was correct
+      expect(verifiedNfp15mUsd?.accuracyRate).toBe(1);
+
+      const verifiedNfp30mUsd = summaries.find(
+        (b) =>
+          b.summaryId === 'verified__shared__usd-nfp__usd_reaction__30m',
+      );
+      expect(verifiedNfp30mUsd?.totalEvaluated).toBe(1);
+      expect(verifiedNfp30mUsd?.correctCount).toBe(1);
+
+      const verifiedCpiPending = summaries.find(
+        (b) =>
+          b.summaryId ===
+          'verified__shared__usd-cpi-core__economic_forecast',
+      );
+      expect(verifiedCpiPending?.totalEvaluated).toBe(0);
+      expect(verifiedCpiPending?.pendingCount).toBe(1);
+      expect(verifiedCpiPending?.inconclusiveCount).toBe(0);
+      expect(verifiedCpiPending?.accuracyRate).toBeNull();
+
+      const personalNfpEcon = summaries.find(
+        (b) =>
+          b.summaryId === 'personal__userA__usd-nfp__economic_forecast',
+      );
+      expect(personalNfpEcon?.totalEvaluated).toBe(1);
+      expect(personalNfpEcon?.inconclusiveCount).toBe(1);
+      expect(personalNfpEcon?.accuracyRate).toBeNull();
+    });
+  });
+});
