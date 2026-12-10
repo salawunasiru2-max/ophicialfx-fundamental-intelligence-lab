@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
+import { AdminReleaseManagementView } from './components/views/AdminReleaseManagementView';
 import { ArchitectureView } from './components/views/ArchitectureView';
 import { ForecastWorkspaceView } from './components/views/ForecastWorkspaceView';
 import { IndicatorRegistryView } from './components/views/IndicatorRegistryView';
@@ -41,6 +42,9 @@ export default function App() {
               <ForecastWorkspaceView onNavigate={setActiveSection} />
             )}
             {activeSection === 'architecture' && <ArchitectureView />}
+            {activeSection === 'admin-releases' && (
+              <AdminReleaseManagementView />
+            )}
           </main>
 
           <footer className="border-t border-slate-200 bg-white px-4 py-4 text-xs text-slate-500 sm:px-6 lg:px-8 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">

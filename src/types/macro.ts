@@ -23,7 +23,8 @@ export type WorkspaceSectionId =
   | 'overview'
   | 'indicators'
   | 'forecast-scaffold'
-  | 'architecture';
+  | 'architecture'
+  | 'admin-releases';
 
 export interface UsdIndicatorDefinition {
   id: string;

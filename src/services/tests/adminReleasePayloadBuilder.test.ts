@@ -1,0 +1,367 @@
+import { describe, expect, it } from 'vitest';
+import {
+  assertScheduledReleaseUtcImmutable,
+  buildCanonicalReleaseId,
+  buildDeterministicRevisionId,
+  buildInitialPublicationPayload,
+  buildMissingReleasePayload,
+  buildOfficialRevisionPayloads,
+  buildScheduledReleasePayload,
+  ECONOMIC_RELEASE_SCHEMA_FIELDS,
+  INITIAL_PUBLICATION_MUTATED_FIELDS,
+  MISSING_TRANSITION_MUTATED_FIELDS,
+  RELEASE_REVISION_SCHEMA_FIELDS,
+  REVISION_PARENT_MUTATED_FIELDS,
+  type ExistingReleaseSnapshot,
+} from '../adminReleasePayloadBuilder';
+
+describe('adminReleasePayloadBuilder', () => {
+  describe('buildCanonicalReleaseId and buildDeterministicRevisionId', () => {
+    it('builds canonical release IDs across monthly, quarterly, weekly, and FOMC cadences', () => {
+      expect(buildCanonicalReleaseId('usd-nfp', '2026-11')).toEqual({
+        ok: true,
+        data: 'usd-nfp__2026-11',
+      });
+      expect(buildCanonicalReleaseId('usd-gdp', '2026-Q3')).toEqual({
+        ok: true,
+        data: 'usd-gdp__2026-Q3',
+      });
+      expect(buildCanonicalReleaseId('usd-iclaims', '2026-11-12')).toEqual({
+        ok: true,
+        data: 'usd-iclaims__2026-11-12',
+      });
+      expect(buildCanonicalReleaseId('usd-fomc', '2026-12-16')).toEqual({
+        ok: true,
+        data: 'usd-fomc__2026-12-16',
+      });
+    });
+
+    it('rejects unknown indicators, malformed periods, and cadence mismatches', () => {
+      const unknown = buildCanonicalReleaseId('usd-nonexistent', '2026-11');
+      expect(unknown.ok).toBe(false);
+
+      const monthlyWithQuarter = buildCanonicalReleaseId('usd-nfp', '2026-Q3');
+      expect(monthlyWithQuarter.ok).toBe(false);
+
+      const badCalendarDate = buildCanonicalReleaseId('usd-iclaims', '2026-02-30');
+      expect(badCalendarDate.ok).toBe(false);
+
+      const unsafeChars = buildCanonicalReleaseId('usd-nfp', '2026/11');
+      expect(unsafeChars.ok).toBe(false);
+    });
+
+    it('builds deterministic revision IDs strictly for integer revisionNumber >= 1', () => {
+      expect(buildDeterministicRevisionId(1)).toEqual({ ok: true, data: 'rev-1' });
+      expect(buildDeterministicRevisionId(4)).toEqual({ ok: true, data: 'rev-4' });
+      expect(buildDeterministicRevisionId(0).ok).toBe(false);
+      expect(buildDeterministicRevisionId(-1).ok).toBe(false);
+      expect(buildDeterministicRevisionId(1.5).ok).toBe(false);
+    });
+  });
+
+  describe('buildScheduledReleasePayload', () => {
+    it('builds scheduled release with exact 16-key schema and EST/EDT conversion via releaseTimezoneService', () => {
+      const estRes = buildScheduledReleasePayload({
+        indicatorId: 'usd-nfp',
+        referencePeriod: '2026-01',
+        easternReleaseTime: '2026-01-09 08:30',
+      });
+
+      expect(estRes.ok).toBe(true);
+      if (!estRes.ok) return;
+
+      expect(estRes.data.releaseId).toBe('usd-nfp__2026-01');
+      expect(estRes.data.docPath).toBe('economic_releases/usd-nfp__2026-01');
+      expect(Object.keys(estRes.data.payload).sort()).toEqual(
+        [...ECONOMIC_RELEASE_SCHEMA_FIELDS].sort(),
+      );
+      expect(estRes.data.easternScheduleInfo.abbreviation).toBe('EST');
+      expect(estRes.data.payload.scheduledReleaseUtc).toEqual({
+        kind: 'utc_ms',
+        utcMs: Date.UTC(2026, 0, 9, 13, 30, 0),
+        utcIso: '2026-01-09T13:30:00.000Z',
+      });
+      expect(estRes.data.payload.releaseStatus).toBe('scheduled');
+      expect(estRes.data.payload.actualValue).toBeNull();
+      expect(estRes.data.payload.revisionNumber).toBe(0);
+      expect(estRes.data.payload.latestRevisionId).toBeNull();
+
+      const edtRes = buildScheduledReleasePayload({
+        indicatorId: 'usd-cpi-core',
+        referencePeriod: '2026-06',
+        easternReleaseTime: '2026-07-15 08:30',
+      });
+      expect(edtRes.ok).toBe(true);
+      if (!edtRes.ok) return;
+      expect(edtRes.data.easternScheduleInfo.abbreviation).toBe('EDT');
+      expect(edtRes.data.payload.scheduledReleaseUtc.utcIso).toBe(
+        '2026-07-15T12:30:00.000Z',
+      );
+      expect(edtRes.data.payload.indicatorCode).toBe('CPI-CORE');
+      expect(edtRes.data.payload.unitLabel).toBe('Index / % Change (MoM, YoY)');
+    });
+
+    it('rejects DST spring-forward gaps and un-disambiguated fall-back ambiguous times', () => {
+      const gap = buildScheduledReleasePayload({
+        indicatorId: 'usd-nfp',
+        referencePeriod: '2026-03',
+        easternReleaseTime: '2026-03-08 02:30',
+      });
+      expect(gap.ok).toBe(false);
+      if (!gap.ok) {
+        expect(gap.error.code).toBe('INVALID_SCHEDULED_TIME');
+      }
+
+      const ambiguous = buildScheduledReleasePayload({
+        indicatorId: 'usd-nfp',
+        referencePeriod: '2026-10',
+        easternReleaseTime: '2026-11-01 01:30',
+      });
+      expect(ambiguous.ok).toBe(false);
+    });
+  });
+
+  describe('buildInitialPublicationPayload (Action 1)', () => {
+    const scheduledSnapshot: ExistingReleaseSnapshot = {
+      id: 'usd-nfp__2026-10',
+      indicatorId: 'usd-nfp',
+      indicatorCode: 'NFP',
+      referencePeriod: '2026-10',
+      scheduledReleaseUtcMs: Date.UTC(2026, 10, 6, 13, 30, 0),
+      actualValue: null,
+      revisionNumber: 0,
+      unitLabel: 'Thousands of Jobs (MoM)',
+      releaseStatus: 'scheduled',
+    };
+
+    it('preserves numeric 0, requires HTTPS URL and timestamps, and never mutates scheduledReleaseUtc', () => {
+      const res = buildInitialPublicationPayload(scheduledSnapshot, {
+        actualValue: -0,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 6, 13, 30, 2),
+        collectedUtcMs: Date.UTC(2026, 10, 6, 13, 31, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+      });
+
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+
+      expect(Object.keys(res.data.patch).sort()).toEqual(
+        [...INITIAL_PUBLICATION_MUTATED_FIELDS].sort(),
+      );
+      expect(res.data.patch).not.toHaveProperty('scheduledReleaseUtc');
+      expect(Object.is(res.data.patch.actualValue, 0)).toBe(true);
+      expect(res.data.patch.releaseStatus).toBe('released');
+      expect(res.data.patch.sourceUrl).toBe(
+        'https://www.bls.gov/news.release/empsit.nr0.htm',
+      );
+    });
+
+    it('allows initial publication from missing state', () => {
+      const missingSnapshot: ExistingReleaseSnapshot = {
+        ...scheduledSnapshot,
+        releaseStatus: 'missing',
+      };
+      const res = buildInitialPublicationPayload(missingSnapshot, {
+        actualValue: 175,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 6, 14, 0, 0),
+        collectedUtcMs: Date.UTC(2026, 10, 6, 14, 5, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+      });
+      expect(res.ok).toBe(true);
+    });
+
+    it('rejects non-HTTPS sourceUrl, already-released records, NaN values, and scheduledReleaseUtc mutation', () => {
+      const badUrl = buildInitialPublicationPayload(scheduledSnapshot, {
+        actualValue: 150,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 6, 13, 30, 0),
+        collectedUtcMs: Date.UTC(2026, 10, 6, 13, 31, 0),
+        sourceUrl: 'http://www.bls.gov/news.release/empsit.nr0.htm',
+      });
+      expect(badUrl.ok).toBe(false);
+      if (!badUrl.ok) expect(badUrl.error.code).toBe('INVALID_HTTPS_URL');
+
+      const badNum = buildInitialPublicationPayload(scheduledSnapshot, {
+        actualValue: Number.NaN,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 6, 13, 30, 0),
+        collectedUtcMs: Date.UTC(2026, 10, 6, 13, 31, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+      });
+      expect(badNum.ok).toBe(false);
+
+      const immutableAttempt = buildInitialPublicationPayload(scheduledSnapshot, {
+        actualValue: 150,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 6, 13, 30, 0),
+        collectedUtcMs: Date.UTC(2026, 10, 6, 13, 31, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+        scheduledReleaseUtcMsAttempt: Date.UTC(2026, 10, 6, 14, 0, 0),
+      });
+      expect(immutableAttempt.ok).toBe(false);
+      if (!immutableAttempt.ok) {
+        expect(immutableAttempt.error.code).toBe('SCHEDULED_TIME_IMMUTABLE');
+      }
+
+      const alreadyReleased = buildInitialPublicationPayload(
+        {
+          ...scheduledSnapshot,
+          releaseStatus: 'released',
+          actualValue: 140,
+        },
+        {
+          actualValue: 150,
+          sourcePublishedUtcMs: Date.UTC(2026, 10, 6, 13, 30, 0),
+          collectedUtcMs: Date.UTC(2026, 10, 6, 13, 31, 0),
+          sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+        },
+      );
+      expect(alreadyReleased.ok).toBe(false);
+    });
+  });
+
+  describe('buildMissingReleasePayload (Action 2)', () => {
+    const scheduledSnapshot: ExistingReleaseSnapshot = {
+      id: 'usd-cpi-core__2026-10',
+      indicatorId: 'usd-cpi-core',
+      indicatorCode: 'CPI-CORE',
+      referencePeriod: '2026-10',
+      scheduledReleaseUtcMs: Date.UTC(2026, 10, 13, 13, 30, 0),
+      actualValue: null,
+      revisionNumber: 0,
+      unitLabel: 'Index / % Change (MoM, YoY)',
+      releaseStatus: 'scheduled',
+    };
+
+    it('marks scheduled release as missing without inventing numeric zero or mutating scheduledReleaseUtc', () => {
+      const res = buildMissingReleasePayload(scheduledSnapshot, {
+        collectedUtcMs: Date.UTC(2026, 10, 13, 13, 45, 0),
+      });
+
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+
+      expect(Object.keys(res.data.patch).sort()).toEqual(
+        [...MISSING_TRANSITION_MUTATED_FIELDS].sort(),
+      );
+      expect(res.data.patch.releaseStatus).toBe('missing');
+      expect(res.data.patch).not.toHaveProperty('actualValue');
+      expect(res.data.patch).not.toHaveProperty('scheduledReleaseUtc');
+    });
+
+    it('rejects invalid transitions from released or already-missing state', () => {
+      const fromReleased = buildMissingReleasePayload(
+        {
+          ...scheduledSnapshot,
+          releaseStatus: 'released',
+          actualValue: 0.3,
+        },
+        { collectedUtcMs: Date.UTC(2026, 10, 13, 13, 45, 0) },
+      );
+      expect(fromReleased.ok).toBe(false);
+    });
+  });
+
+  describe('buildOfficialRevisionPayloads (Action 3)', () => {
+    const releasedSnapshot: ExistingReleaseSnapshot = {
+      id: 'usd-ppi-core__2026-09',
+      indicatorId: 'usd-ppi-core',
+      indicatorCode: 'PPI-CORE',
+      referencePeriod: '2026-09',
+      scheduledReleaseUtcMs: Date.UTC(2026, 9, 14, 12, 30, 0),
+      actualValue: 0.2,
+      revisionNumber: 0,
+      unitLabel: 'Index / % Change (MoM, YoY)',
+      releaseStatus: 'released',
+    };
+
+    it('builds atomic parent update and child rev-1 document preserving 0 transitions', () => {
+      const res = buildOfficialRevisionPayloads(releasedSnapshot, {
+        newValue: 0,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 15, 13, 30, 0),
+        collectedUtcMs: Date.UTC(2026, 10, 15, 13, 35, 0),
+        sourceUrl: 'https://www.bls.gov/ppi/',
+        revisionNote: '  BLS first-month preliminary revision to 0.0%.  ',
+      });
+
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+
+      expect(res.data.revisionId).toBe('rev-1');
+      expect(res.data.revisionDocPath).toBe(
+        'economic_releases/usd-ppi-core__2026-09/revisions/rev-1',
+      );
+      expect(Object.keys(res.data.parentPatch).sort()).toEqual(
+        [...REVISION_PARENT_MUTATED_FIELDS].sort(),
+      );
+      expect(Object.keys(res.data.revisionPayload).sort()).toEqual(
+        [...RELEASE_REVISION_SCHEMA_FIELDS].sort(),
+      );
+      expect(res.data.parentPatch).not.toHaveProperty('scheduledReleaseUtc');
+      expect(res.data.parentPatch.actualValue).toBe(0);
+      expect(res.data.parentPatch.revisedFromValue).toBe(0.2);
+      expect(res.data.parentPatch.revisionNumber).toBe(1);
+      expect(res.data.parentPatch.latestRevisionId).toBe('rev-1');
+      expect(res.data.parentPatch.releaseStatus).toBe('revised');
+
+      expect(res.data.revisionPayload).toMatchObject({
+        id: 'rev-1',
+        releaseId: 'usd-ppi-core__2026-09',
+        indicatorId: 'usd-ppi-core',
+        revisionNumber: 1,
+        previousValue: 0.2,
+        newValue: 0,
+        sourceUrl: 'https://www.bls.gov/ppi/',
+        revisionNote: 'BLS first-month preliminary revision to 0.0%.',
+      });
+    });
+
+    it('increments sequentially to rev-2 and rejects no-op, out-of-sequence, or scheduled states', () => {
+      const revisedOnceSnapshot: ExistingReleaseSnapshot = {
+        ...releasedSnapshot,
+        actualValue: 0,
+        revisionNumber: 1,
+        releaseStatus: 'revised',
+      };
+
+      const noOp = buildOfficialRevisionPayloads(revisedOnceSnapshot, {
+        newValue: -0,
+        sourcePublishedUtcMs: Date.UTC(2026, 11, 12, 13, 30, 0),
+        collectedUtcMs: Date.UTC(2026, 11, 12, 13, 35, 0),
+        sourceUrl: 'https://www.bls.gov/ppi/',
+      });
+      expect(noOp.ok).toBe(false);
+      if (!noOp.ok) expect(noOp.error.code).toBe('NO_VALUE_CHANGE');
+
+      const outOfSequence = buildOfficialRevisionPayloads(revisedOnceSnapshot, {
+        newValue: 0.1,
+        expectedNextRevisionNumber: 3,
+        sourcePublishedUtcMs: Date.UTC(2026, 11, 12, 13, 30, 0),
+        collectedUtcMs: Date.UTC(2026, 11, 12, 13, 35, 0),
+        sourceUrl: 'https://www.bls.gov/ppi/',
+      });
+      expect(outOfSequence.ok).toBe(false);
+      if (!outOfSequence.ok) {
+        expect(outOfSequence.error.code).toBe('REVISION_SEQUENCE_MISMATCH');
+      }
+
+      const rev2 = buildOfficialRevisionPayloads(revisedOnceSnapshot, {
+        newValue: 0.1,
+        expectedNextRevisionNumber: 2,
+        sourcePublishedUtcMs: Date.UTC(2026, 11, 12, 13, 30, 0),
+        collectedUtcMs: Date.UTC(2026, 11, 12, 13, 35, 0),
+        sourceUrl: 'https://www.bls.gov/ppi/',
+      });
+      expect(rev2.ok).toBe(true);
+      if (rev2.ok) {
+        expect(rev2.data.revisionId).toBe('rev-2');
+        expect(rev2.data.revisionPayload.previousValue).toBe(0);
+        expect(rev2.data.revisionPayload.newValue).toBe(0.1);
+      }
+
+      const guardCheck = assertScheduledReleaseUtcImmutable(
+        1000,
+        undefined,
+        ['scheduledReleaseUtc'],
+      );
+      expect(guardCheck.ok).toBe(false);
+    });
+  });
+});

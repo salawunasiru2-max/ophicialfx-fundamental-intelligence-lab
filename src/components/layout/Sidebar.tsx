@@ -1,5 +1,6 @@
 import {
   Activity,
+  CalendarClock,
   Compass,
   Database,
   Layers,
@@ -7,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { ComponentType } from 'react';
 import { APP_CONFIG } from '../../config/appConfig';
+import { useAuth } from '../../contexts/AuthContext';
 import type { WorkspaceSectionId } from '../../types/macro';
 
 interface NavItem {
@@ -15,12 +17,18 @@ interface NavItem {
   icon: ComponentType<{ className?: string }>;
 }
 
-const NAV_ITEMS: NavItem[] = [
+const PUBLIC_NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Lab Overview', icon: Compass },
   { id: 'indicators', label: 'USD Indicator Registry', icon: Database },
   { id: 'forecast-scaffold', label: 'Pre-Release Scaffold', icon: Activity },
   { id: 'architecture', label: 'Architecture & Quotas', icon: Layers },
 ];
+
+const ADMIN_RELEASE_NAV_ITEM: NavItem = {
+  id: 'admin-releases',
+  label: 'Release Management',
+  icon: CalendarClock,
+};
 
 interface SidebarProps {
   activeSection: WorkspaceSectionId;
@@ -35,6 +43,25 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
+  const {
+    isConfigured,
+    isAuthReady,
+    isAuthenticated,
+    isEmailVerified,
+    isAdmin,
+  } = useAuth();
+
+  const canAccessAdmin =
+    isConfigured &&
+    isAuthReady &&
+    isAuthenticated &&
+    isEmailVerified &&
+    isAdmin;
+
+  const navItems = canAccessAdmin
+    ? [...PUBLIC_NAV_ITEMS, ADMIN_RELEASE_NAV_ITEM]
+    : PUBLIC_NAV_ITEMS;
+
   const handleSelect = (id: WorkspaceSectionId) => {
     onSelectSection(id);
     onCloseMobile();
@@ -63,7 +90,7 @@ export function Sidebar({
         </div>
 
         <nav aria-label="Primary workspace navigation" className="mt-5 space-y-1">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeSection === item.id;
             return (

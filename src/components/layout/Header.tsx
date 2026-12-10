@@ -8,6 +8,7 @@ const SECTION_TITLES: Record<WorkspaceSectionId, string> = {
   indicators: 'USD Indicator Registry',
   'forecast-scaffold': 'Pre-Release Scaffold',
   architecture: 'Architecture & Quotas',
+  'admin-releases': 'Admin Release Management',
 };
 
 interface HeaderProps {
