@@ -1,0 +1,895 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const hoistedMocks = vi.hoisted(() => {
+  const SERVER_TIMESTAMP_SENTINEL = { __mockServerTimestamp: true } as const;
+
+  class MockTimestamp {
+    readonly seconds: number;
+    readonly nanoseconds: number;
+
+    private constructor(ms: number) {
+      this.seconds = Math.floor(ms / 1000);
+      this.nanoseconds = (ms % 1000) * 1_000_000;
+    }
+
+    static fromMillis(ms: number): MockTimestamp {
+      return new MockTimestamp(ms);
+    }
+
+    toMillis(): number {
+      return this.seconds * 1000 + Math.floor(this.nanoseconds / 1_000_000);
+    }
+  }
+
+  const docs = new Map<string, Record<string, unknown>>();
+  const state = {
+    configured: true,
+    currentUser: {
+      uid: 'admin-uid-1',
+      email: 'admin@example.com',
+      emailVerified: true,
+      getIdTokenResult: async () => ({
+        claims: { email_verified: true },
+      }),
+    } as {
+      uid: string;
+      email: string | null;
+      emailVerified: boolean;
+      getIdTokenResult: () => Promise<{ claims: Record<string, unknown> }>;
+    } | null,
+    adminMarkerStatus: { status: 'admin' } as
+      | { status: 'admin' }
+      | { status: 'missing' }
+      | { status: 'permission_denied'; message: string }
+      | { status: 'error'; message: string },
+    serverNowMs: Date.UTC(2026, 10, 6, 18, 0, 0),
+    nextSetError: null as ((path: string) => Error | null) | Error | null,
+    nextUpdateError: null as ((path: string) => Error | null) | Error | null,
+    nextGetDocError: null as Error | null,
+    nextGetDocsError: null as Error | null,
+    nextReadbackOverride: null as
+      | ((path: string) => Record<string, unknown> | null | undefined)
+      | null,
+    callLog: [] as string[],
+  };
+
+  return { SERVER_TIMESTAMP_SENTINEL, MockTimestamp, docs, state };
+});
+
+const { SERVER_TIMESTAMP_SENTINEL, MockTimestamp, docs, state } = hoistedMocks;
+
+interface MockDocRef {
+  path: string;
+  id: string;
+}
+
+interface MockQueryRef {
+  collectionPath: string;
+  filters: Array<{ field: string; value: unknown }>;
+}
+
+function resolveSentinels(obj: Record<string, unknown>): Record<string, unknown> {
+  const resolved: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (val && typeof val === 'object' && '__mockServerTimestamp' in val) {
+      resolved[key] = MockTimestamp.fromMillis(state.serverNowMs);
+    } else {
+      resolved[key] = val;
+    }
+  }
+  return resolved;
+}
+
+const mockSetDoc = vi.fn(async (ref: MockDocRef, data: Record<string, unknown>) => {
+  state.callLog.push(`setDoc:${ref.path}`);
+  if (state.nextSetError) {
+    if (typeof state.nextSetError === 'function') {
+      const err = state.nextSetError(ref.path);
+      if (err) throw err;
+    } else {
+      const err = state.nextSetError;
+      state.nextSetError = null;
+      throw err;
+    }
+  }
+  docs.set(ref.path, resolveSentinels(data));
+});
+
+const mockUpdateDoc = vi.fn(
+  async (ref: MockDocRef, patch: Record<string, unknown>) => {
+    state.callLog.push(`updateDoc:${ref.path}`);
+    if (state.nextUpdateError) {
+      if (typeof state.nextUpdateError === 'function') {
+        const err = state.nextUpdateError(ref.path);
+        if (err) throw err;
+      } else {
+        const err = state.nextUpdateError;
+        state.nextUpdateError = null;
+        throw err;
+      }
+    }
+    const existing = docs.get(ref.path);
+    if (!existing) {
+      const err = new Error('No document to update');
+      (err as Error & { code: string }).code = 'not-found';
+      throw err;
+    }
+    docs.set(ref.path, {
+      ...existing,
+      ...resolveSentinels(patch),
+    });
+  },
+);
+
+const mockGetDocFromServer = vi.fn(async (ref: MockDocRef) => {
+  state.callLog.push(`getDocFromServer:${ref.path}`);
+  if (state.nextGetDocError) {
+    const err = state.nextGetDocError;
+    state.nextGetDocError = null;
+    throw err;
+  }
+  if (state.nextReadbackOverride) {
+    const override = state.nextReadbackOverride(ref.path);
+    if (override !== undefined) {
+      return {
+        id: ref.id,
+        exists: () => override !== null,
+        data: () => (override ? { ...override } : undefined),
+      };
+    }
+  }
+  const found = docs.get(ref.path);
+  return {
+    id: ref.id,
+    exists: () => found !== undefined,
+    data: () => (found ? { ...found } : undefined),
+  };
+});
+
+const mockGetDocsFromServer = vi.fn(async (q: MockQueryRef) => {
+  state.callLog.push(`getDocsFromServer:${q.collectionPath}`);
+  if (state.nextGetDocsError) {
+    const err = state.nextGetDocsError;
+    state.nextGetDocsError = null;
+    throw err;
+  }
+  const matched: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  const prefix = `${q.collectionPath}/`;
+  for (const [path, val] of docs.entries()) {
+    if (!path.startsWith(prefix)) continue;
+    const docId = path.slice(prefix.length);
+    if (docId.includes('/')) continue;
+    const passesFilters = q.filters.every((f) => val[f.field] === f.value);
+    if (!passesFilters) continue;
+    matched.push({
+      id: docId,
+      data: () => ({ ...val }),
+    });
+  }
+  return { docs: matched };
+});
+
+vi.mock('firebase/firestore', () => ({
+  Timestamp: hoistedMocks.MockTimestamp,
+  collection: (_db: unknown, collectionPath: string): MockQueryRef => ({
+    collectionPath,
+    filters: [],
+  }),
+  query: (
+    base: MockQueryRef,
+    ...constraints: Array<{ field: string; value: unknown }>
+  ): MockQueryRef => ({
+    collectionPath: base.collectionPath,
+    filters: [...base.filters, ...constraints],
+  }),
+  where: (field: string, _op: string, value: unknown) => ({ field, value }),
+  doc: (_db: unknown, collectionPath: string, id: string): MockDocRef => ({
+    path: `${collectionPath}/${id}`,
+    id,
+  }),
+  getDocFromServer: (ref: MockDocRef) => mockGetDocFromServer(ref),
+  getDocsFromServer: (q: MockQueryRef) => mockGetDocsFromServer(q),
+  setDoc: (ref: MockDocRef, data: Record<string, unknown>) =>
+    mockSetDoc(ref, data),
+  updateDoc: (ref: MockDocRef, patch: Record<string, unknown>) =>
+    mockUpdateDoc(ref, patch),
+  serverTimestamp: () => hoistedMocks.SERVER_TIMESTAMP_SENTINEL,
+}));
+
+vi.mock('../../lib/firebase', () => ({
+  firebaseConfigStatus: {
+    get isConfigured() {
+      return hoistedMocks.state.configured;
+    },
+    missingKeys: [],
+  },
+  getFirebaseServices: () =>
+    hoistedMocks.state.configured
+      ? {
+          app: {},
+          db: { __mockDb: true },
+          auth: {
+            get currentUser() {
+              return hoistedMocks.state.currentUser;
+            },
+          },
+          googleProvider: {},
+        }
+      : null,
+  readCurrentUserAdminMarker: async () => hoistedMocks.state.adminMarkerStatus,
+}));
+
+import {
+  evaluateAndPersistPersonalForecast,
+  evaluateAndPersistVerifiedOutcome,
+  fetchLockedForecastsForAdminEvaluation,
+  fetchPersonalAccuracySummaries,
+  fetchPersonalEvaluations,
+  fetchVerifiedAccuracySummaries,
+  fetchVerifiedOutcomes,
+  recomputePersonalAccuracySummaries,
+  recomputeVerifiedAccuracySummaries,
+} from '../forecastEvaluationService';
+
+const RELEASE_UTC_MS = Date.UTC(2026, 10, 6, 13, 30, 0);
+
+function setAdminUser(uid = 'admin-uid-1'): void {
+  state.currentUser = {
+    uid,
+    email: 'admin@example.com',
+    emailVerified: true,
+    getIdTokenResult: async () => ({
+      claims: { email_verified: true },
+    }),
+  };
+  state.adminMarkerStatus = { status: 'admin' };
+}
+
+function setResearcherUser(uid = 'researcher_a', verified = true): void {
+  state.currentUser = {
+    uid,
+    email: `${uid}@example.com`,
+    emailVerified: verified,
+    getIdTokenResult: async () => ({
+      claims: { email_verified: verified },
+    }),
+  };
+  state.adminMarkerStatus = { status: 'missing' };
+}
+
+function seedCoreFixtures(): void {
+  // Published NFP release (rev0)
+  docs.set('economic_releases/usd-nfp__2026-11', {
+    id: 'usd-nfp__2026-11',
+    indicatorId: 'usd-nfp',
+    indicatorCode: 'NFP',
+    referencePeriod: '2026-11',
+    scheduledReleaseUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    sourcePublishedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    collectedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS + 30_000),
+    actualValue: 215,
+    revisedFromValue: null,
+    revisionNumber: 0,
+    latestRevisionId: null,
+    unitLabel: 'Thousands',
+    releaseStatus: 'released',
+    sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+    createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 86_400_000),
+    updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS + 30_000),
+  });
+
+  // Scheduled release (not yet published -> rejected for evaluation)
+  docs.set('economic_releases/usd-nfp__2026-12', {
+    id: 'usd-nfp__2026-12',
+    indicatorId: 'usd-nfp',
+    indicatorCode: 'NFP',
+    referencePeriod: '2026-12',
+    scheduledReleaseUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS + 30 * 86_400_000),
+    sourcePublishedUtc: null,
+    collectedUtc: null,
+    actualValue: null,
+    revisedFromValue: null,
+    revisionNumber: 0,
+    latestRevisionId: null,
+    unitLabel: 'Thousands',
+    releaseStatus: 'scheduled',
+    sourceUrl: null,
+    createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+  });
+
+  // Released zero-value CPI release (actualValue: 0)
+  docs.set('economic_releases/usd-cpi-headline__2026-11', {
+    id: 'usd-cpi-headline__2026-11',
+    indicatorId: 'usd-cpi-headline',
+    indicatorCode: 'CPI-HEADLINE',
+    referencePeriod: '2026-11',
+    scheduledReleaseUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    sourcePublishedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    collectedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS + 30_000),
+    actualValue: 0,
+    revisedFromValue: null,
+    revisionNumber: 0,
+    latestRevisionId: null,
+    unitLabel: 'Percent (MoM)',
+    releaseStatus: 'released',
+    sourceUrl: 'https://www.bls.gov/news.release/cpi.nr0.htm',
+    createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 86_400_000),
+    updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS + 30_000),
+  });
+
+  // Locked forecast owned by researcher_a
+  docs.set('pre_release_forecasts/researcher_a__usd-nfp__2026-11', {
+    id: 'researcher_a__usd-nfp__2026-11',
+    ownerUid: 'researcher_a',
+    indicatorId: 'usd-nfp',
+    releaseId: 'usd-nfp__2026-11',
+    referencePeriod: '2026-11',
+    forecastValue: 205,
+    forecastRangeLow: 195,
+    forecastRangeHigh: 225,
+    economicBias: 'above_consensus',
+    usdDirectionPrediction: 'bullish',
+    usdPairScope: 'DXY',
+    confidenceNote: 'Locked before NFP',
+    lockState: 'locked',
+    createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 100_000),
+    updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 50_000),
+    lockedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 50_000),
+  });
+
+  // Locked zero-point forecast owned by researcher_a
+  docs.set('pre_release_forecasts/researcher_a__usd-cpi-headline__2026-11', {
+    id: 'researcher_a__usd-cpi-headline__2026-11',
+    ownerUid: 'researcher_a',
+    indicatorId: 'usd-cpi-headline',
+    releaseId: 'usd-cpi-headline__2026-11',
+    referencePeriod: '2026-11',
+    forecastValue: 0,
+    forecastRangeLow: null,
+    forecastRangeHigh: null,
+    economicBias: 'inline',
+    usdDirectionPrediction: 'neutral',
+    usdPairScope: 'DXY',
+    confidenceNote: 'Exact zero print call',
+    lockState: 'locked',
+    createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 100_000),
+    updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 50_000),
+    lockedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 50_000),
+  });
+
+  // Draft forecast (must NOT be returned to admin evaluation or evaluated)
+  docs.set('pre_release_forecasts/researcher_b__usd-nfp__2026-11', {
+    id: 'researcher_b__usd-nfp__2026-11',
+    ownerUid: 'researcher_b',
+    indicatorId: 'usd-nfp',
+    releaseId: 'usd-nfp__2026-11',
+    referencePeriod: '2026-11',
+    forecastValue: 180,
+    forecastRangeLow: 170,
+    forecastRangeHigh: 190,
+    economicBias: 'below_consensus',
+    usdDirectionPrediction: 'bearish',
+    usdPairScope: 'DXY',
+    confidenceNote: 'Draft only',
+    lockState: 'draft',
+    createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 100_000),
+    updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 50_000),
+    lockedAt: null,
+  });
+
+  // Locked forecast for scheduled release (not published yet)
+  docs.set('pre_release_forecasts/researcher_a__usd-nfp__2026-12', {
+    id: 'researcher_a__usd-nfp__2026-12',
+    ownerUid: 'researcher_a',
+    indicatorId: 'usd-nfp',
+    releaseId: 'usd-nfp__2026-12',
+    referencePeriod: '2026-12',
+    forecastValue: 200,
+    forecastRangeLow: null,
+    forecastRangeHigh: null,
+    economicBias: 'inline',
+    usdDirectionPrediction: 'neutral',
+    usdPairScope: 'DXY',
+    confidenceNote: 'Scheduled release',
+    lockState: 'locked',
+    createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    lockedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+  });
+
+  // Shared market snapshot (admin_verified)
+  docs.set('shared_market_snapshots/usd-nfp__2026-11__DXY', {
+    id: 'usd-nfp__2026-11__DXY',
+    ownerUid: null,
+    releaseId: 'usd-nfp__2026-11',
+    indicatorId: 'usd-nfp',
+    pairSymbol: 'DXY',
+    verificationStatus: 'admin_verified',
+    sourceName: 'Official Feed',
+    sourceUrl: 'https://example.org/dxy',
+    releaseTimestampUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    collectedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS + 14_400_000),
+    priceAtRelease: 104.0,
+    priceAt15m: 104.52,
+    priceAt30m: 104.6,
+    priceAt1h: 104.4,
+    priceAt4h: 104.8,
+    createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS + 1000),
+    updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS + 14_400_000),
+  });
+
+  // Shared market snapshot with flat prices (0% move -> neutral) for CPI zero release
+  docs.set('shared_market_snapshots/usd-cpi-headline__2026-11__DXY', {
+    id: 'usd-cpi-headline__2026-11__DXY',
+    ownerUid: null,
+    releaseId: 'usd-cpi-headline__2026-11',
+    indicatorId: 'usd-cpi-headline',
+    pairSymbol: 'DXY',
+    verificationStatus: 'admin_verified',
+    sourceName: 'Official Feed',
+    sourceUrl: 'https://example.org/dxy-cpi',
+    releaseTimestampUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    collectedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS + 3_600_000),
+    priceAtRelease: 104.0,
+    priceAt15m: 104.0,
+    priceAt30m: 104.0,
+    priceAt1h: null,
+    priceAt4h: null,
+    createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS + 1000),
+    updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS + 3_600_000),
+  });
+
+  // Personal market snapshot owned by researcher_a
+  docs.set(
+    'personal_market_snapshots/researcher_a__usd-nfp__2026-11__EURUSD',
+    {
+      id: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      ownerUid: 'researcher_a',
+      releaseId: 'usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'EURUSD',
+      verificationStatus: 'personal_unverified',
+      sourceName: 'Personal Broker',
+      sourceUrl: 'https://example.org/eurusd',
+      releaseTimestampUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+      collectedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS + 1_800_000),
+      priceAtRelease: 1.08,
+      priceAt15m: 1.0746,
+      priceAt30m: 1.074,
+      priceAt1h: null,
+      priceAt4h: null,
+      createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS + 1000),
+      updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS + 1_800_000),
+    },
+  );
+}
+
+describe('forecastEvaluationService (Step E1-B)', () => {
+  beforeEach(() => {
+    docs.clear();
+    state.configured = true;
+    state.nextSetError = null;
+    state.nextUpdateError = null;
+    state.nextGetDocError = null;
+    state.nextGetDocsError = null;
+    state.nextReadbackOverride = null;
+    state.callLog = [];
+    setAdminUser();
+    seedCoreFixtures();
+    vi.clearAllMocks();
+  });
+
+  it('fetches only locked forecasts for admin evaluation and rejects non-admin/unauthenticated callers', async () => {
+    const adminRes = await fetchLockedForecastsForAdminEvaluation();
+    expect(adminRes.status).toBe('ready');
+    if (adminRes.status === 'ready') {
+      expect(adminRes.data.every((f) => f.lockState === 'locked')).toBe(true);
+      expect(
+        adminRes.data.some((f) => f.id === 'researcher_b__usd-nfp__2026-11'),
+      ).toBe(false);
+    }
+
+    setResearcherUser('researcher_a', true);
+    const researcherFetch = await fetchLockedForecastsForAdminEvaluation();
+    expect(researcherFetch.status).toBe('not_admin');
+
+    state.currentUser = null;
+    const unauthFetch = await fetchLockedForecastsForAdminEvaluation();
+    expect(unauthFetch.status).toBe('unauthenticated');
+  });
+
+  it('enforces admin/owner permissions, blocks researchers from verified outcomes, and blocks admins from personal snapshots', async () => {
+    setResearcherUser('researcher_a', true);
+    const researcherVerifiedAttempt = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(researcherVerifiedAttempt.ok).toBe(false);
+    if (!researcherVerifiedAttempt.ok) {
+      expect(researcherVerifiedAttempt.reason).toBe('not_admin');
+    }
+
+    setAdminUser();
+    const adminPersonalSnapAttempt = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(adminPersonalSnapAttempt.ok).toBe(false);
+    if (!adminPersonalSnapAttempt.ok) {
+      expect(adminPersonalSnapAttempt.reason).toBe('personal_snapshot_forbidden');
+    }
+
+    // Cross-user personal evaluation rejected
+    setResearcherUser('researcher_b', true);
+    const crossOwnerEval = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(crossOwnerEval.ok).toBe(false);
+    if (!crossOwnerEval.ok) {
+      expect(crossOwnerEval.reason).toBe('ownership_mismatch');
+    }
+  });
+
+  it('evaluates only published/revised releases & locked forecasts across all 4 horizons without modifying locked forecasts', async () => {
+    const forecastBefore = {
+      ...docs.get('pre_release_forecasts/researcher_a__usd-nfp__2026-11'),
+    };
+
+    // Scheduled release must be rejected
+    const scheduledReject = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-nfp__2026-12',
+      releaseId: 'usd-nfp__2026-12',
+      horizon: '15m',
+      snapshotId: null,
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 60_000,
+      confirmWrite: true,
+    });
+    expect(scheduledReject.ok).toBe(false);
+    if (!scheduledReject.ok) {
+      expect(scheduledReject.reason).toBe('release_not_published');
+    }
+
+    // Draft forecast must be rejected
+    const draftReject = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_b__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(draftReject.ok).toBe(false);
+    if (!draftReject.ok) {
+      expect(draftReject.reason).toBe('forecast_not_locked');
+    }
+
+    // All 4 supported horizons succeed with deterministic rev0 IDs
+    const horizons = ['15m', '30m', '1h', '4h'] as const;
+    for (const horizon of horizons) {
+      const res = await evaluateAndPersistVerifiedOutcome({
+        forecastId: 'researcher_a__usd-nfp__2026-11',
+        releaseId: 'usd-nfp__2026-11',
+        horizon,
+        snapshotId: 'usd-nfp__2026-11__DXY',
+        evaluationAsOfUtcMs: RELEASE_UTC_MS + 5 * 3_600_000,
+        confirmWrite: true,
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.evaluationId).toBe(
+        `researcher_a__usd-nfp__2026-11__rev0__${horizon}`,
+      );
+      expect(res.document.verificationTier).toBe('admin_verified');
+      expect(res.document.economicOutcome).toBe('correct');
+      expect(res.document.usdReactionOutcome).toBe('correct');
+    }
+
+    // Duplicate evaluation rejected without overwriting
+    const duplicate = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 5 * 3_600_000,
+      confirmWrite: true,
+    });
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) expect(duplicate.reason).toBe('duplicate_evaluation');
+
+    // Locked forecast document remained completely untouched
+    expect(
+      docs.get('pre_release_forecasts/researcher_a__usd-nfp__2026-11'),
+    ).toEqual(forecastBefore);
+  });
+
+  it('preserves pending, inconclusive, and numeric zero outcomes across personal and verified evaluations', async () => {
+    setResearcherUser('researcher_a', true);
+
+    // Numeric 0 forecast & actual + 0% flat price reaction
+    const zeroEval = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-cpi-headline__2026-11',
+      releaseId: 'usd-cpi-headline__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-cpi-headline__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 20 * 60_000,
+      confirmWrite: true,
+    });
+    expect(zeroEval.ok).toBe(true);
+    if (!zeroEval.ok) return;
+    expect(zeroEval.document.economicOutcome).toBe('correct');
+    expect(zeroEval.document.economicErrorAmount).toBe(0);
+    expect(zeroEval.document.usdReactionOutcome).toBe('correct');
+    expect(zeroEval.document.usdHorizonChangePct).toBe(0);
+
+    // 4h horizon evaluated at T+20m -> pending USD outcome + scored economic
+    const pendingEval = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '4h',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 20 * 60_000,
+      confirmWrite: true,
+    });
+    expect(pendingEval.ok).toBe(true);
+    if (!pendingEval.ok) return;
+    expect(pendingEval.document.economicOutcome).toBe('correct');
+    expect(pendingEval.document.usdReactionOutcome).toBe('pending');
+    expect(pendingEval.document.usdHorizonChangePct).toBeNull();
+
+    // 1h horizon evaluated after 1h with null priceAt1h -> inconclusive USD outcome
+    const inconclusiveEval = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '1h',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 2 * 3_600_000,
+      confirmWrite: true,
+    });
+    expect(inconclusiveEval.ok).toBe(true);
+    if (!inconclusiveEval.ok) return;
+    expect(inconclusiveEval.document.usdReactionOutcome).toBe('inconclusive');
+    expect(inconclusiveEval.document.usdHorizonChangePct).toBeNull();
+  });
+
+  it('recomputes personal and verified summaries idempotently with strict tier, metric, and horizon isolation', async () => {
+    // 1) Admin creates verified outcomes for rev0 and rev1 (revised release supersedes rev0)
+    await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 5 * 3_600_000,
+      confirmWrite: true,
+    });
+
+    // Revise release to rev1 with actual=240 (outside forecast range [195, 225])
+    docs.set('economic_releases/usd-nfp__2026-11', {
+      ...docs.get('economic_releases/usd-nfp__2026-11'),
+      actualValue: 240,
+      revisedFromValue: 215,
+      revisionNumber: 1,
+      releaseStatus: 'revised',
+      latestRevisionId: 'rev-1',
+    });
+
+    await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 6 * 3_600_000,
+      confirmWrite: true,
+    });
+
+    // 2) Researcher creates personal evaluations (completely separate tier!)
+    setResearcherUser('researcher_a', true);
+    await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 6 * 3_600_000,
+      confirmWrite: true,
+    });
+    await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-cpi-headline__2026-11',
+      releaseId: 'usd-cpi-headline__2026-11',
+      horizon: '30m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-cpi-headline__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 6 * 3_600_000,
+      confirmWrite: true,
+    });
+
+    // Recompute personal summaries (first run creates, second run updates idempotently)
+    const pRun1 = await recomputePersonalAccuracySummaries({ confirmWrite: true });
+    expect(pRun1.ok).toBe(true);
+    if (!pRun1.ok) return;
+    expect(pRun1.collection).toBe('personal_accuracy_summaries');
+    expect(pRun1.summaries.every((s) => s.operation === 'created')).toBe(true);
+    expect(
+      pRun1.summaries.every(
+        (s) => s.document.verificationTier === 'personal_unverified',
+      ),
+    ).toBe(true);
+
+    // Verify economic_forecast vs usd_reaction vs horizon separation
+    const pEconAll = pRun1.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__ALL_USD__economic_forecast',
+    );
+    const pUsd15m = pRun1.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__ALL_USD__usd_reaction__15m',
+    );
+    const pUsd30m = pRun1.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__ALL_USD__usd_reaction__30m',
+    );
+    expect(pEconAll?.document.totalEvaluated).toBe(2);
+    expect(pEconAll?.document.correctCount).toBe(1);
+    expect(pEconAll?.document.incorrectCount).toBe(1);
+    expect(pEconAll?.document.accuracyRate).toBe(0.5);
+    expect(pUsd15m?.document.totalEvaluated).toBe(1);
+    expect(pUsd30m?.document.totalEvaluated).toBe(1);
+
+    const pRun2 = await recomputePersonalAccuracySummaries({ confirmWrite: true });
+    expect(pRun2.ok).toBe(true);
+    if (!pRun2.ok) return;
+    expect(pRun2.summaries.every((s) => s.operation === 'updated')).toBe(true);
+    expect(
+      pRun2.summaries.map((s) => s.document),
+    ).toEqual(pRun1.summaries.map((s) => s.document));
+
+    // Recompute verified summaries as admin -> rev1 supersedes rev0 (1 evaluated, 0/1 incorrect economic)
+    setAdminUser();
+    const vRun1 = await recomputeVerifiedAccuracySummaries({ confirmWrite: true });
+    expect(vRun1.ok).toBe(true);
+    if (!vRun1.ok) return;
+    expect(vRun1.collection).toBe('verified_accuracy_summaries');
+    const vEconAll = vRun1.summaries.find(
+      (s) => s.summaryId === 'verified__shared__ALL_USD__economic_forecast',
+    );
+    expect(vEconAll?.document.totalEvaluated).toBe(1);
+    expect(vEconAll?.document.incorrectCount).toBe(1);
+    expect(vEconAll?.document.accuracyRate).toBe(0);
+
+    // Read APIs return isolated tiers
+    setResearcherUser('researcher_a', true);
+    const readPersonalEvals = await fetchPersonalEvaluations();
+    const readPersonalSums = await fetchPersonalAccuracySummaries();
+    const readVerifiedOutcomes = await fetchVerifiedOutcomes();
+    const readVerifiedSums = await fetchVerifiedAccuracySummaries();
+
+    expect(readPersonalEvals.status).toBe('ready');
+    expect(readPersonalSums.status).toBe('ready');
+    expect(readVerifiedOutcomes.status).toBe('ready');
+    expect(readVerifiedSums.status).toBe('ready');
+  });
+
+  it('rejects cross-tier contamination and reports partial summary failures explicitly without reporting success', async () => {
+    setResearcherUser('researcher_a', true);
+    await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+
+    // Simulate a partial write failure on one summary document
+    state.nextSetError = (path) => {
+      if (path.endsWith('__usd_reaction__15m')) {
+        const err = new Error('Simulated permission failure on 15m summary');
+        (err as Error & { code: string }).code = 'permission-denied';
+        return err;
+      }
+      return null;
+    };
+
+    const partialRes = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+    });
+    expect(partialRes.ok).toBe(false);
+    if (!partialRes.ok) {
+      expect(partialRes.partialSuccess).toBe(true);
+      expect(partialRes.reason).toBe('partial_failure');
+      expect(partialRes.committedCount).toBeGreaterThan(0);
+      expect(partialRes.failedCount).toBeGreaterThan(0);
+    }
+
+    // Corrupt cross-tier document injected into personal_evaluations triggers tier_isolation_violation
+    state.nextSetError = null;
+    docs.set('personal_evaluations/corrupt-tier-doc', {
+      id: 'corrupt-tier-doc',
+      ownerUid: 'researcher_a',
+      forecastId: 'f1',
+      releaseId: 'r1',
+      snapshotSource: 'shared',
+      snapshotId: null,
+      indicatorId: 'usd-nfp',
+      evaluationHorizon: '15m',
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+      economicErrorAmount: 0,
+      usdHorizonChangePct: 0,
+      verificationTier: 'admin_verified',
+      evaluationSource: 'admin_audit',
+      evaluatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+      createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+      updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    });
+
+    const tierCheck = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+    });
+    expect(tierCheck.ok).toBe(false);
+    if (!tierCheck.ok) {
+      expect(tierCheck.reason).toBe('tier_isolation_violation');
+    }
+  });
+
+  it('handles evaluation server readback failures and offline errors cleanly', async () => {
+    setAdminUser();
+    state.nextReadbackOverride = (path) =>
+      path.startsWith('verified_outcomes/') && docs.has(path)
+        ? null
+        : undefined;
+
+    const readbackMissing = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(readbackMissing.ok).toBe(false);
+    if (!readbackMissing.ok) {
+      expect(readbackMissing.committed).toBe('unverified');
+      expect(readbackMissing.reason).toBe('verification_failed');
+    }
+
+    // Offline network failure during evaluation
+    docs.clear();
+    seedCoreFixtures();
+    state.nextReadbackOverride = null;
+    const offlineErr = new Error('the client is offline');
+    (offlineErr as Error & { code: string }).code = 'unavailable';
+    state.nextSetError = offlineErr;
+
+    const offlineEval = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '30m',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 40 * 60_000,
+      confirmWrite: true,
+    });
+    expect(offlineEval.ok).toBe(false);
+    if (!offlineEval.ok) {
+      expect(offlineEval.committed).toBe(false);
+      expect(offlineEval.reason).toBe('firestore_unavailable');
+    }
+  });
+});
