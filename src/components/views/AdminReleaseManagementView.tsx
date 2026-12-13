@@ -38,18 +38,60 @@ import {
   preserveNullableNumber,
 } from '../../services/firestoreMacroReadService';
 import {
+  evaluateAndPersistVerifiedOutcome,
+  fetchLockedForecastsForAdminEvaluation,
+  fetchVerifiedAccuracySummaries,
+  fetchVerifiedOutcomes,
+  recomputeVerifiedAccuracySummaries,
+  type AccuracySummaryRecomputeResult,
+  type EvaluateVerifiedOutcomeInput,
+  type EvaluationMutationResult,
+  type RecomputeAccuracySummariesInput,
+} from '../../services/forecastEvaluationService';
+import {
+  backfillSharedMarketSnapshot,
+  createSharedMarketSnapshot,
+  fetchSharedMarketSnapshots,
+  type BackfillSharedMarketSnapshotInput,
+  type CreateSharedMarketSnapshotInput,
+  type MarketSnapshotMutationResult,
+} from '../../services/marketSnapshotService';
+import {
   formatUtcMsToEasternReleaseTime,
   getDaysInCalendarMonth,
   type DstDisambiguationPolicy,
 } from '../../services/releaseTimezoneService';
 import type {
   EconomicReleaseDoc,
+  PreReleaseForecastDoc,
   ReleaseCadence,
   ReleaseRevisionDoc,
   UsdIndicatorDefinition,
 } from '../../types/macro';
+import {
+  AdminOfficialPrefillPanel,
+  type AdminOfficialPrefillApplyPayload,
+} from './AdminOfficialPrefillPanel';
+import {
+  StageEAccuracyPanel,
+  type AccuracySummaryListState,
+} from './StageEAccuracyPanel';
+import {
+  StageEEvaluationPanel,
+  type EvaluationListState,
+} from './StageEEvaluationPanel';
+import {
+  StageESnapshotPanel,
+  type SnapshotLoadState,
+} from './StageESnapshotPanel';
 
-type AdminWorkflowMode = 'schedule' | 'publish' | 'missing' | 'revise';
+type AdminWorkflowMode =
+  | 'schedule'
+  | 'publish'
+  | 'missing'
+  | 'revise'
+  | 'snapshots'
+  | 'evaluate';
 
 type LoadState<T> =
   | { status: 'idle' }
@@ -278,6 +320,7 @@ function formatReleaseValue(value: number | null, unitLabel: string): string {
 
 export function AdminReleaseManagementView() {
   const {
+    user,
     isConfigured,
     isAuthReady,
     isAuthenticated,
@@ -293,6 +336,26 @@ export function AdminReleaseManagementView() {
     isEmailVerified &&
     isAdmin;
 
+  const activeUid =
+    isAuthorizedAdmin && typeof user?.uid === 'string' && user.uid.length > 0
+      ? user.uid
+      : null;
+
+  const activeUidRef = useRef<string | null>(activeUid);
+  const workspaceEpochRef = useRef<number>(0);
+
+  if (activeUidRef.current !== activeUid) {
+    activeUidRef.current = activeUid;
+    workspaceEpochRef.current += 1;
+  }
+
+  const isStaleAdminSession = useCallback(
+    (expectedUid: string | null, expectedEpoch: number) =>
+      activeUidRef.current !== expectedUid ||
+      workspaceEpochRef.current !== expectedEpoch,
+    [],
+  );
+
   const [activeMode, setActiveMode] = useState<AdminWorkflowMode>('schedule');
   const [releasesState, setReleasesState] = useState<
     LoadState<EconomicReleaseDoc>
@@ -305,6 +368,17 @@ export function AdminReleaseManagementView() {
   const [revisionsState, setRevisionsState] = useState<
     LoadState<ReleaseRevisionDoc>
   >({ status: 'idle' });
+
+  // Stage E Admin States
+  const [sharedSnapshotsState, setSharedSnapshotsState] =
+    useState<SnapshotLoadState>({ status: 'idle' });
+  const [lockedForecastsState, setLockedForecastsState] = useState<
+    LoadState<PreReleaseForecastDoc>
+  >({ status: 'idle' });
+  const [verifiedOutcomesState, setVerifiedOutcomesState] =
+    useState<EvaluationListState>({ status: 'idle' });
+  const [verifiedSummariesState, setVerifiedSummariesState] =
+    useState<AccuracySummaryListState>({ status: 'idle' });
 
   const [writeFeedback, setWriteFeedback] = useState<WriteFeedback>({
     kind: 'idle',
@@ -349,10 +423,16 @@ export function AdminReleaseManagementView() {
       if (!isAuthorizedAdmin) {
         return;
       }
+      const reqUid = activeUidRef.current;
+      const reqEpoch = workspaceEpochRef.current;
       setReleasesState({ status: 'loading' });
       const res = await fetchEconomicReleasesReadOnly({
         forceRefresh: options?.forceRefresh ?? false,
       });
+
+      if (isStaleAdminSession(reqUid, reqEpoch)) {
+        return;
+      }
 
       if (res.status === 'ready') {
         setReleasesState({
@@ -373,7 +453,7 @@ export function AdminReleaseManagementView() {
         });
       }
     },
-    [isAuthorizedAdmin],
+    [isAuthorizedAdmin, isStaleAdminSession],
   );
 
   const loadRevisionsForRelease = useCallback(
@@ -381,11 +461,17 @@ export function AdminReleaseManagementView() {
       if (!isAuthorizedAdmin) {
         return;
       }
+      const reqUid = activeUidRef.current;
+      const reqEpoch = workspaceEpochRef.current;
       setInspectedReleaseId(releaseId);
       setRevisionsState({ status: 'loading' });
       const res = await fetchReleaseRevisionsReadOnly(releaseId, {
         forceRefresh: options?.forceRefresh ?? false,
       });
+
+      if (isStaleAdminSession(reqUid, reqEpoch)) {
+        return;
+      }
 
       if (res.status === 'ready') {
         setRevisionsState({
@@ -406,18 +492,165 @@ export function AdminReleaseManagementView() {
         });
       }
     },
-    [isAuthorizedAdmin],
+    [isAuthorizedAdmin, isStaleAdminSession],
   );
 
+  const loadSharedSnapshots = useCallback(async () => {
+    if (!isAuthorizedAdmin) {
+      return;
+    }
+    const reqUid = activeUidRef.current;
+    const reqEpoch = workspaceEpochRef.current;
+    setSharedSnapshotsState({ status: 'loading' });
+    const res = await fetchSharedMarketSnapshots();
+    if (isStaleAdminSession(reqUid, reqEpoch)) {
+      return;
+    }
+    if (res.status === 'ready') {
+      setSharedSnapshotsState({
+        status: 'ready',
+        data: res.data,
+        fetchedAtIso: res.fetchedAtIso,
+      });
+    } else if (res.status === 'empty') {
+      setSharedSnapshotsState({
+        status: 'empty',
+        data: [],
+        fetchedAtIso: res.fetchedAtIso,
+      });
+    } else {
+      setSharedSnapshotsState({
+        status: 'error',
+        message: res.message,
+      });
+    }
+  }, [isAuthorizedAdmin, isStaleAdminSession]);
+
+  const loadLockedForecastsForAdmin = useCallback(async () => {
+    if (!isAuthorizedAdmin) {
+      return;
+    }
+    const reqUid = activeUidRef.current;
+    const reqEpoch = workspaceEpochRef.current;
+    setLockedForecastsState({ status: 'loading' });
+    const res = await fetchLockedForecastsForAdminEvaluation();
+    if (isStaleAdminSession(reqUid, reqEpoch)) {
+      return;
+    }
+    if (res.status === 'ready') {
+      setLockedForecastsState({
+        status: 'ready',
+        data: res.data,
+        fetchedAtIso: res.fetchedAtIso,
+      });
+    } else if (res.status === 'empty') {
+      setLockedForecastsState({
+        status: 'empty',
+        data: [],
+        fetchedAtIso: res.fetchedAtIso,
+      });
+    } else {
+      setLockedForecastsState({
+        status: 'error',
+        message: res.message,
+      });
+    }
+  }, [isAuthorizedAdmin, isStaleAdminSession]);
+
+  const loadVerifiedOutcomes = useCallback(async () => {
+    if (!isAuthorizedAdmin) {
+      return;
+    }
+    const reqUid = activeUidRef.current;
+    const reqEpoch = workspaceEpochRef.current;
+    setVerifiedOutcomesState({ status: 'loading' });
+    const res = await fetchVerifiedOutcomes();
+    if (isStaleAdminSession(reqUid, reqEpoch)) {
+      return;
+    }
+    if (res.status === 'ready') {
+      setVerifiedOutcomesState({
+        status: 'ready',
+        data: res.data,
+        fetchedAtIso: res.fetchedAtIso,
+      });
+    } else if (res.status === 'empty') {
+      setVerifiedOutcomesState({
+        status: 'empty',
+        data: [],
+        fetchedAtIso: res.fetchedAtIso,
+      });
+    } else {
+      setVerifiedOutcomesState({
+        status: 'error',
+        message: res.message,
+      });
+    }
+  }, [isAuthorizedAdmin, isStaleAdminSession]);
+
+  const loadVerifiedSummaries = useCallback(async () => {
+    if (!isAuthorizedAdmin) {
+      return;
+    }
+    const reqUid = activeUidRef.current;
+    const reqEpoch = workspaceEpochRef.current;
+    setVerifiedSummariesState({ status: 'loading' });
+    const res = await fetchVerifiedAccuracySummaries();
+    if (isStaleAdminSession(reqUid, reqEpoch)) {
+      return;
+    }
+    if (res.status === 'ready') {
+      setVerifiedSummariesState({
+        status: 'ready',
+        data: res.data,
+        fetchedAtIso: res.fetchedAtIso,
+      });
+    } else if (res.status === 'empty') {
+      setVerifiedSummariesState({
+        status: 'empty',
+        data: [],
+        fetchedAtIso: res.fetchedAtIso,
+      });
+    } else {
+      setVerifiedSummariesState({
+        status: 'error',
+        message: res.message,
+      });
+    }
+  }, [isAuthorizedAdmin, isStaleAdminSession]);
+
   useEffect(() => {
+    submitLockRef.current = false;
+    setIsSubmitting(false);
     if (isAuthorizedAdmin) {
       void loadReleases();
+      void loadSharedSnapshots();
+      void loadLockedForecastsForAdmin();
+      void loadVerifiedOutcomes();
+      void loadVerifiedSummaries();
     } else {
       setReleasesState({ status: 'idle' });
       setRevisionsState({ status: 'idle' });
       setInspectedReleaseId(null);
+      setSharedSnapshotsState({ status: 'idle' });
+      setLockedForecastsState({ status: 'idle' });
+      setVerifiedOutcomesState({ status: 'idle' });
+      setVerifiedSummariesState({ status: 'idle' });
+      setWriteFeedback({ kind: 'idle' });
     }
-  }, [isAuthorizedAdmin, loadReleases]);
+    return () => {
+      workspaceEpochRef.current += 1;
+      submitLockRef.current = false;
+    };
+  }, [
+    isAuthorizedAdmin,
+    activeUid,
+    loadReleases,
+    loadSharedSnapshots,
+    loadLockedForecastsForAdmin,
+    loadVerifiedOutcomes,
+    loadVerifiedSummaries,
+  ]);
 
   const allReleases = useMemo(
     () => (releasesState.status === 'ready' ? releasesState.data : []),
@@ -788,6 +1021,25 @@ export function AdminReleaseManagementView() {
     }
   };
 
+  const handleApplyPublishPrefill = useCallback(
+    (payload: AdminOfficialPrefillApplyPayload) => {
+      if (
+        !isAuthorizedAdmin ||
+        isSubmitting ||
+        submitLockRef.current ||
+        !selectedPublishRelease ||
+        selectedPublishRelease.id !== payload.releaseId
+      ) {
+        return;
+      }
+      setPublishActualInput(payload.actualValueText);
+      setPublishSourceUrlInput(payload.sourceUrl);
+      setPublishPreviewLocked(false);
+      setWriteFeedback({ kind: 'idle' });
+    },
+    [isAuthorizedAdmin, isSubmitting, selectedPublishRelease],
+  );
+
   const handleConfirmMarkMissing = async () => {
     if (
       !isAuthorizedAdmin ||
@@ -904,6 +1156,172 @@ export function AdminReleaseManagementView() {
     }
   };
 
+  const handleCreateSharedSnapshot = async (
+    input: CreateSharedMarketSnapshotInput,
+  ): Promise<MarketSnapshotMutationResult> => {
+    if (submitLockRef.current) {
+      return {
+        ok: false,
+        committed: false,
+        reason: 'conflict',
+        message: 'Another admin mutation is currently in progress.',
+        snapshotId: null,
+      };
+    }
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    const reqUid = activeUidRef.current;
+    const reqEpoch = workspaceEpochRef.current;
+    try {
+      const result = await createSharedMarketSnapshot(input);
+      if (isStaleAdminSession(reqUid, reqEpoch)) {
+        return {
+          ok: false,
+          committed: 'unverified',
+          reason: 'conflict',
+          message: 'Admin session changed while snapshot write was in progress.',
+          snapshotId: null,
+        };
+      }
+      if (result.ok) {
+        await loadSharedSnapshots();
+      }
+      return result;
+    } finally {
+      if (!isStaleAdminSession(reqUid, reqEpoch)) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const handleBackfillSharedSnapshot = async (
+    input: BackfillSharedMarketSnapshotInput,
+  ): Promise<MarketSnapshotMutationResult> => {
+    if (submitLockRef.current) {
+      return {
+        ok: false,
+        committed: false,
+        reason: 'conflict',
+        message: 'Another admin mutation is currently in progress.',
+        snapshotId: input.snapshotId,
+      };
+    }
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    const reqUid = activeUidRef.current;
+    const reqEpoch = workspaceEpochRef.current;
+    try {
+      const result = await backfillSharedMarketSnapshot(input);
+      if (isStaleAdminSession(reqUid, reqEpoch)) {
+        return {
+          ok: false,
+          committed: 'unverified',
+          reason: 'conflict',
+          message: 'Admin session changed while backfill was in progress.',
+          snapshotId: input.snapshotId,
+        };
+      }
+      if (result.ok || result.reason === 'conflict') {
+        await loadSharedSnapshots();
+      }
+      return result;
+    } finally {
+      if (!isStaleAdminSession(reqUid, reqEpoch)) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const handlePersistVerifiedOutcome = async (
+    input: EvaluateVerifiedOutcomeInput,
+  ): Promise<EvaluationMutationResult> => {
+    if (submitLockRef.current) {
+      return {
+        ok: false,
+        committed: false,
+        reason: 'validation_error',
+        message: 'Another admin mutation is currently in progress.',
+        evaluationId: null,
+      };
+    }
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    const reqUid = activeUidRef.current;
+    const reqEpoch = workspaceEpochRef.current;
+    try {
+      const result = await evaluateAndPersistVerifiedOutcome(input);
+      if (isStaleAdminSession(reqUid, reqEpoch)) {
+        return {
+          ok: false,
+          committed: 'unverified',
+          reason: 'verification_failed',
+          message: 'Admin session changed while evaluation was in progress.',
+          evaluationId: null,
+        };
+      }
+      if (result.ok || result.reason === 'duplicate_evaluation') {
+        await loadVerifiedOutcomes();
+      }
+      return result;
+    } finally {
+      if (!isStaleAdminSession(reqUid, reqEpoch)) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const handleRecomputeVerifiedSummaries = async (
+    input: RecomputeAccuracySummariesInput,
+  ): Promise<AccuracySummaryRecomputeResult> => {
+    if (submitLockRef.current) {
+      return {
+        ok: false,
+        committed: false,
+        partialSuccess: false,
+        reason: 'validation_error',
+        message: 'Another admin mutation is currently in progress.',
+        collection: 'verified_accuracy_summaries',
+        sourceEvaluationCount: 0,
+        committedCount: 0,
+        failedCount: 0,
+        succeededSummaries: [],
+        failedSummaries: [],
+      };
+    }
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    const reqUid = activeUidRef.current;
+    const reqEpoch = workspaceEpochRef.current;
+    try {
+      const result = await recomputeVerifiedAccuracySummaries(input);
+      if (isStaleAdminSession(reqUid, reqEpoch)) {
+        return {
+          ok: false,
+          committed: 'unverified',
+          partialSuccess: false,
+          reason: 'verification_failed',
+          message: 'Admin session changed while summary recomputation ran.',
+          collection: 'verified_accuracy_summaries',
+          sourceEvaluationCount: 0,
+          committedCount: 0,
+          failedCount: 0,
+          succeededSummaries: [],
+          failedSummaries: [],
+        };
+      }
+      await loadVerifiedSummaries();
+      return result;
+    } finally {
+      if (!isStaleAdminSession(reqUid, reqEpoch)) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
+    }
+  };
+
   // Strict authorization gate inside view: non-admins never see write controls or trigger Firestore writes
   if (!isAuthorizedAdmin) {
     return (
@@ -979,11 +1397,11 @@ export function AdminReleaseManagementView() {
           </button>
         </div>
 
-        {/* 4 Explicit Workflow Mode Tabs */}
+        {/* Workflow Mode Tabs (4 Stage C Release Tabs + 2 Stage E Snapshot & Evaluation Tabs) */}
         <div
           role="tablist"
           aria-label="Admin Release Workflows"
-          className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4"
+          className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
         >
           {(
             [
@@ -1006,6 +1424,22 @@ export function AdminReleaseManagementView() {
                 id: 'revise',
                 label: 'Record Official Revision',
                 countLabel: `${reviseEligibleReleases.length} released`,
+              },
+              {
+                id: 'snapshots',
+                label: 'Shared Market Snapshots',
+                countLabel:
+                  sharedSnapshotsState.status === 'ready'
+                    ? `${sharedSnapshotsState.data.length} snapshots`
+                    : '0 snapshots',
+              },
+              {
+                id: 'evaluate',
+                label: 'Verified Outcomes & Accuracy',
+                countLabel:
+                  verifiedOutcomesState.status === 'ready'
+                    ? `${verifiedOutcomesState.data.length} outcomes`
+                    : '0 outcomes',
               },
             ] as const
           ).map((tab) => {
@@ -1087,7 +1521,80 @@ export function AdminReleaseManagementView() {
         </div>
       )}
 
+      {activeMode === 'snapshots' && activeUid && (
+        <StageESnapshotPanel
+          mode="admin"
+          currentUid={activeUid}
+          releases={allReleases}
+          primarySnapshotsState={sharedSnapshotsState}
+          isSubmitting={isSubmitting}
+          onRefreshSnapshots={() => void loadSharedSnapshots()}
+          onCreateSnapshot={(input) =>
+            handleCreateSharedSnapshot(input as CreateSharedMarketSnapshotInput)
+          }
+          onBackfillSnapshot={(input) =>
+            handleBackfillSharedSnapshot(
+              input as BackfillSharedMarketSnapshotInput,
+            )
+          }
+        />
+      )}
+
+      {activeMode === 'evaluate' && activeUid && (
+        <div className="space-y-6">
+          {lockedForecastsState.status === 'error' && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-300 bg-rose-50 p-4 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-200"
+            >
+              {lockedForecastsState.message}
+            </div>
+          )}
+
+          <StageEEvaluationPanel
+            mode="admin"
+            currentUid={activeUid}
+            lockedForecasts={
+              lockedForecastsState.status === 'ready'
+                ? lockedForecastsState.data
+                : []
+            }
+            releases={allReleases}
+            sharedSnapshots={
+              sharedSnapshotsState.status === 'ready'
+                ? sharedSnapshotsState.data
+                : []
+            }
+            evaluationsState={verifiedOutcomesState}
+            isSubmitting={isSubmitting}
+            onRefreshEvaluations={() => {
+              void loadLockedForecastsForAdmin();
+              void loadSharedSnapshots();
+              void loadVerifiedOutcomes();
+            }}
+            onPersistEvaluation={(input) =>
+              handlePersistVerifiedOutcome(
+                input as EvaluateVerifiedOutcomeInput,
+              )
+            }
+          />
+
+          <StageEAccuracyPanel
+            mode="admin"
+            currentUid={activeUid}
+            primarySummariesState={verifiedSummariesState}
+            isSubmitting={isSubmitting}
+            onRefreshSummaries={() => void loadVerifiedSummaries()}
+            onRecomputeSummaries={handleRecomputeVerifiedSummaries}
+          />
+        </div>
+      )}
+
       {/* Main Responsive Workspace Grid: Action Form + Release Directory */}
+      {(activeMode === 'schedule' ||
+        activeMode === 'publish' ||
+        activeMode === 'missing' ||
+        activeMode === 'revise') && (
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left/Top Column: Active Admin Workflow Panel */}
         <section
@@ -1385,6 +1892,16 @@ export function AdminReleaseManagementView() {
                       </p>
                     )}
                   </div>
+
+                  {selectedPublishRelease && (
+                    <AdminOfficialPrefillPanel
+                      selectedRelease={selectedPublishRelease}
+                      activeUid={activeUid}
+                      workspaceEpoch={workspaceEpochRef.current}
+                      isDisabled={isSubmitting}
+                      onApplyPrefill={handleApplyPublishPrefill}
+                    />
+                  )}
 
                   <div>
                     <label
@@ -2228,6 +2745,7 @@ export function AdminReleaseManagementView() {
           </section>
         </section>
       </div>
+      )}
     </div>
   );
 }

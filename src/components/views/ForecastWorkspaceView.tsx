@@ -38,11 +38,40 @@ import {
 } from '../../services/forecastPayloadBuilder';
 import {
   fetchEconomicReleasesReadOnly,
+  fetchResearchEvidenceReadOnly,
   preserveNullableNumber,
 } from '../../services/firestoreMacroReadService';
+import {
+  createResearchEvidence,
+  type CreateResearchEvidenceInput,
+  type CreateResearchEvidenceResult,
+} from '../../services/researchEvidenceService';
+import {
+  evaluateAndPersistPersonalForecast,
+  fetchPersonalAccuracySummaries,
+  fetchPersonalEvaluations,
+  fetchVerifiedAccuracySummaries,
+  fetchVerifiedOutcomes,
+  recomputePersonalAccuracySummaries,
+  type AccuracySummaryRecomputeResult,
+  type EvaluatePersonalForecastInput,
+  type EvaluationMutationResult,
+  type RecomputeAccuracySummariesInput,
+} from '../../services/forecastEvaluationService';
+import { parseRevisionAwareEvaluationId } from '../../services/forecastScoringEngine';
+import {
+  backfillPersonalMarketSnapshot,
+  createPersonalMarketSnapshot,
+  fetchPersonalMarketSnapshots,
+  fetchSharedMarketSnapshots,
+  type BackfillPersonalMarketSnapshotInput,
+  type CreatePersonalMarketSnapshotInput,
+  type MarketSnapshotMutationResult,
+} from '../../services/marketSnapshotService';
 import { formatUtcMsToEasternReleaseTime } from '../../services/releaseTimezoneService';
 import type {
   EconomicReleaseDoc,
+  EvaluationRecordDoc,
   ForecastEconomicBias,
   PreReleaseForecastDoc,
   ReleaseCadence,
@@ -50,6 +79,24 @@ import type {
   UsdIndicatorDefinition,
   WorkspaceSectionId,
 } from '../../types/macro';
+import {
+  ResearchEvidencePanel,
+  type ResearchEvidenceLoadState,
+} from './ResearchEvidencePanel';
+import {
+  StageEAccuracyPanel,
+  type AccuracySummaryListState,
+} from './StageEAccuracyPanel';
+import {
+  StageEEvaluationPanel,
+  type EvaluationListState,
+} from './StageEEvaluationPanel';
+import {
+  StageESnapshotPanel,
+  type SnapshotLoadState,
+} from './StageESnapshotPanel';
+
+type WorkspaceStageTab = 'forecasts' | 'evidence' | 'snapshots' | 'evaluate';
 
 interface ForecastWorkspaceViewProps {
   onNavigate: (section: WorkspaceSectionId) => void;
@@ -332,6 +379,12 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
   const workspaceEpochRef = useRef<number>(0);
   const loadRequestSeqRef = useRef<number>(0);
 
+  const [workspaceTab, setWorkspaceTab] =
+    useState<WorkspaceStageTab>('forecasts');
+  const [evaluateTargetForecastId, setEvaluateTargetForecastId] = useState<
+    string | null
+  >(null);
+
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [forecastsState, setForecastsState] = useState<ForecastsLoadState>({
     status: 'idle',
@@ -339,6 +392,20 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
   const [releasesState, setReleasesState] = useState<ReleasesLoadState>({
     status: 'idle',
   });
+  const [personalSnapshotsState, setPersonalSnapshotsState] =
+    useState<SnapshotLoadState>({ status: 'idle' });
+  const [sharedSnapshotsState, setSharedSnapshotsState] =
+    useState<SnapshotLoadState>({ status: 'idle' });
+  const [personalEvaluationsState, setPersonalEvaluationsState] =
+    useState<EvaluationListState>({ status: 'idle' });
+  const [verifiedOutcomesState, setVerifiedOutcomesState] =
+    useState<EvaluationListState>({ status: 'idle' });
+  const [personalSummariesState, setPersonalSummariesState] =
+    useState<AccuracySummaryListState>({ status: 'idle' });
+  const [verifiedSummariesState, setVerifiedSummariesState] =
+    useState<AccuracySummaryListState>({ status: 'idle' });
+  const [researchEvidenceState, setResearchEvidenceState] =
+    useState<ResearchEvidenceLoadState>({ status: 'idle' });
   const [feedback, setFeedback] = useState<ActionFeedback>({ kind: 'idle' });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLockRef = useRef(false);
@@ -406,8 +473,17 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
   const clearWorkspaceForSessionChange = useCallback(() => {
     submitLockRef.current = false;
     setIsSubmitting(false);
+    setWorkspaceTab('forecasts');
+    setEvaluateTargetForecastId(null);
     setForecastsState({ status: 'idle' });
     setReleasesState({ status: 'idle' });
+    setPersonalSnapshotsState({ status: 'idle' });
+    setSharedSnapshotsState({ status: 'idle' });
+    setPersonalEvaluationsState({ status: 'idle' });
+    setVerifiedOutcomesState({ status: 'idle' });
+    setPersonalSummariesState({ status: 'idle' });
+    setVerifiedSummariesState({ status: 'idle' });
+    setResearchEvidenceState({ status: 'idle' });
     setFeedback({ kind: 'idle' });
     setIndicatorFilter('all');
     setCreateIndicatorId(USD_INDICATOR_REGISTRY[0]?.id ?? 'usd-nfp');
@@ -423,6 +499,7 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
   const loadWorkspaceData = useCallback(
     async (options?: {
       forceRefreshReleases?: boolean;
+      forceRefreshEvidence?: boolean;
       preserveForecastsOnError?: boolean;
       expectedUid?: string | null;
       expectedEpoch?: number;
@@ -442,6 +519,13 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
       setNowMs(Date.now());
       if (!options?.preserveForecastsOnError) {
         setForecastsState({ status: 'loading' });
+        setPersonalSnapshotsState({ status: 'loading' });
+        setSharedSnapshotsState({ status: 'loading' });
+        setPersonalEvaluationsState({ status: 'loading' });
+        setVerifiedOutcomesState({ status: 'loading' });
+        setPersonalSummariesState({ status: 'loading' });
+        setVerifiedSummariesState({ status: 'loading' });
+        setResearchEvidenceState({ status: 'loading' });
       }
       setReleasesState((prev) =>
         prev.status === 'ready' || prev.status === 'empty'
@@ -449,10 +533,32 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
           : { status: 'loading' },
       );
 
-      const [forecastsRes, releasesRes] = await Promise.all([
+      const [
+        forecastsRes,
+        releasesRes,
+        personalSnapsRes,
+        sharedSnapsRes,
+        personalEvalRes,
+        verifiedOutcomeRes,
+        personalSumRes,
+        verifiedSumRes,
+        evidenceRes,
+      ] = await Promise.all([
         fetchMyForecasts(),
         fetchEconomicReleasesReadOnly({
           forceRefresh: options?.forceRefreshReleases ?? false,
+        }),
+        fetchPersonalMarketSnapshots(),
+        fetchSharedMarketSnapshots(),
+        fetchPersonalEvaluations(),
+        fetchVerifiedOutcomes(),
+        fetchPersonalAccuracySummaries(),
+        fetchVerifiedAccuracySummaries(),
+        fetchResearchEvidenceReadOnly({
+          forceRefresh:
+            options?.forceRefreshEvidence ??
+            options?.forceRefreshReleases ??
+            false,
         }),
       ]);
 
@@ -503,6 +609,150 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
           status: 'error',
           isOffline: releasesRes.status === 'offline',
           message: releasesRes.message,
+        });
+      }
+
+      if (personalSnapsRes.status === 'ready') {
+        setPersonalSnapshotsState({
+          status: 'ready',
+          data: personalSnapsRes.data.filter(
+            (item) => item.ownerUid === capturedUid,
+          ),
+          fetchedAtIso: personalSnapsRes.fetchedAtIso,
+        });
+      } else if (personalSnapsRes.status === 'empty') {
+        setPersonalSnapshotsState({
+          status: 'empty',
+          data: [],
+          fetchedAtIso: personalSnapsRes.fetchedAtIso,
+        });
+      } else {
+        setPersonalSnapshotsState({
+          status: 'error',
+          message: personalSnapsRes.message,
+        });
+      }
+
+      if (sharedSnapsRes.status === 'ready') {
+        setSharedSnapshotsState({
+          status: 'ready',
+          data: sharedSnapsRes.data,
+          fetchedAtIso: sharedSnapsRes.fetchedAtIso,
+        });
+      } else if (sharedSnapsRes.status === 'empty') {
+        setSharedSnapshotsState({
+          status: 'empty',
+          data: [],
+          fetchedAtIso: sharedSnapsRes.fetchedAtIso,
+        });
+      } else {
+        setSharedSnapshotsState({
+          status: 'error',
+          message: sharedSnapsRes.message,
+        });
+      }
+
+      if (personalEvalRes.status === 'ready') {
+        setPersonalEvaluationsState({
+          status: 'ready',
+          data: personalEvalRes.data.filter(
+            (item) => item.ownerUid === capturedUid,
+          ),
+          fetchedAtIso: personalEvalRes.fetchedAtIso,
+        });
+      } else if (personalEvalRes.status === 'empty') {
+        setPersonalEvaluationsState({
+          status: 'empty',
+          data: [],
+          fetchedAtIso: personalEvalRes.fetchedAtIso,
+        });
+      } else {
+        setPersonalEvaluationsState({
+          status: 'error',
+          message: personalEvalRes.message,
+        });
+      }
+
+      if (verifiedOutcomeRes.status === 'ready') {
+        setVerifiedOutcomesState({
+          status: 'ready',
+          data: verifiedOutcomeRes.data.filter(
+            (item) => item.ownerUid === capturedUid,
+          ),
+          fetchedAtIso: verifiedOutcomeRes.fetchedAtIso,
+        });
+      } else if (verifiedOutcomeRes.status === 'empty') {
+        setVerifiedOutcomesState({
+          status: 'empty',
+          data: [],
+          fetchedAtIso: verifiedOutcomeRes.fetchedAtIso,
+        });
+      } else {
+        setVerifiedOutcomesState({
+          status: 'error',
+          message: verifiedOutcomeRes.message,
+        });
+      }
+
+      if (personalSumRes.status === 'ready') {
+        setPersonalSummariesState({
+          status: 'ready',
+          data: personalSumRes.data.filter(
+            (item) => item.ownerUid === capturedUid,
+          ),
+          fetchedAtIso: personalSumRes.fetchedAtIso,
+        });
+      } else if (personalSumRes.status === 'empty') {
+        setPersonalSummariesState({
+          status: 'empty',
+          data: [],
+          fetchedAtIso: personalSumRes.fetchedAtIso,
+        });
+      } else {
+        setPersonalSummariesState({
+          status: 'error',
+          message: personalSumRes.message,
+        });
+      }
+
+      if (verifiedSumRes.status === 'ready') {
+        setVerifiedSummariesState({
+          status: 'ready',
+          data: verifiedSumRes.data,
+          fetchedAtIso: verifiedSumRes.fetchedAtIso,
+        });
+      } else if (verifiedSumRes.status === 'empty') {
+        setVerifiedSummariesState({
+          status: 'empty',
+          data: [],
+          fetchedAtIso: verifiedSumRes.fetchedAtIso,
+        });
+      } else {
+        setVerifiedSummariesState({
+          status: 'error',
+          message: verifiedSumRes.message,
+        });
+      }
+
+      if (evidenceRes.status === 'ready') {
+        setResearchEvidenceState({
+          status: 'ready',
+          data: evidenceRes.data.filter(
+            (item) => item.ownerUid === capturedUid,
+          ),
+          fetchedAtIso: evidenceRes.fetchedAtIso,
+        });
+      } else if (evidenceRes.status === 'empty') {
+        setResearchEvidenceState({
+          status: 'empty',
+          data: [],
+          fetchedAtIso: evidenceRes.fetchedAtIso,
+        });
+      } else {
+        setResearchEvidenceState({
+          status: 'error',
+          reason: evidenceRes.status,
+          message: evidenceRes.message,
         });
       }
     },
@@ -1468,6 +1718,267 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
     }
   };
 
+  const handleCreatePersonalSnapshot = async (
+    input: CreatePersonalMarketSnapshotInput,
+  ): Promise<MarketSnapshotMutationResult> => {
+    const capturedUid = activeUid;
+    const capturedEpoch = workspaceEpochRef.current;
+    if (!canUseWorkspace || !capturedUid || submitLockRef.current || isSubmitting) {
+      return {
+        ok: false,
+        committed: false,
+        reason: 'conflict',
+        message: 'Workspace session busy or unauthenticated.',
+        snapshotId: null,
+      };
+    }
+    const isStaleSession = () =>
+      activeUidRef.current !== capturedUid ||
+      workspaceEpochRef.current !== capturedEpoch;
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const res = await createPersonalMarketSnapshot({
+        ...input,
+        ownerUid: capturedUid,
+      });
+      if (isStaleSession()) {
+        return {
+          ok: false,
+          committed: 'unverified',
+          reason: 'conflict',
+          message: 'Account changed during snapshot save.',
+          snapshotId: null,
+        };
+      }
+      if (res.ok) {
+        await loadWorkspaceData({
+          preserveForecastsOnError: true,
+          expectedUid: capturedUid,
+          expectedEpoch: capturedEpoch,
+        });
+      }
+      return res;
+    } finally {
+      if (!isStaleSession()) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const handleBackfillPersonalSnapshot = async (
+    input: BackfillPersonalMarketSnapshotInput,
+  ): Promise<MarketSnapshotMutationResult> => {
+    const capturedUid = activeUid;
+    const capturedEpoch = workspaceEpochRef.current;
+    if (!canUseWorkspace || !capturedUid || submitLockRef.current || isSubmitting) {
+      return {
+        ok: false,
+        committed: false,
+        reason: 'conflict',
+        message: 'Workspace session busy or unauthenticated.',
+        snapshotId: input.snapshotId,
+      };
+    }
+    const isStaleSession = () =>
+      activeUidRef.current !== capturedUid ||
+      workspaceEpochRef.current !== capturedEpoch;
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const res = await backfillPersonalMarketSnapshot({
+        ...input,
+        expectedOwnerUid: capturedUid,
+      });
+      if (isStaleSession()) {
+        return {
+          ok: false,
+          committed: 'unverified',
+          reason: 'conflict',
+          message: 'Account changed during snapshot backfill.',
+          snapshotId: input.snapshotId,
+        };
+      }
+      if (res.ok || res.reason === 'conflict') {
+        await loadWorkspaceData({
+          preserveForecastsOnError: true,
+          expectedUid: capturedUid,
+          expectedEpoch: capturedEpoch,
+        });
+      }
+      return res;
+    } finally {
+      if (!isStaleSession()) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const handlePersistPersonalEvaluation = async (
+    input: EvaluatePersonalForecastInput,
+  ): Promise<EvaluationMutationResult> => {
+    const capturedUid = activeUid;
+    const capturedEpoch = workspaceEpochRef.current;
+    if (!canUseWorkspace || !capturedUid || submitLockRef.current || isSubmitting) {
+      return {
+        ok: false,
+        committed: false,
+        reason: 'validation_error',
+        message: 'Workspace session busy or unauthenticated.',
+        evaluationId: null,
+      };
+    }
+    const isStaleSession = () =>
+      activeUidRef.current !== capturedUid ||
+      workspaceEpochRef.current !== capturedEpoch;
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const res = await evaluateAndPersistPersonalForecast({
+        ...input,
+        expectedOwnerUid: capturedUid,
+      });
+      if (isStaleSession()) {
+        return {
+          ok: false,
+          committed: 'unverified',
+          reason: 'verification_failed',
+          message: 'Account changed during evaluation write.',
+          evaluationId: null,
+        };
+      }
+      if (res.ok || res.reason === 'duplicate_evaluation') {
+        await loadWorkspaceData({
+          preserveForecastsOnError: true,
+          expectedUid: capturedUid,
+          expectedEpoch: capturedEpoch,
+        });
+      }
+      return res;
+    } finally {
+      if (!isStaleSession()) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const handleRecomputePersonalSummaries = async (
+    input: RecomputeAccuracySummariesInput,
+  ): Promise<AccuracySummaryRecomputeResult> => {
+    const capturedUid = activeUid;
+    const capturedEpoch = workspaceEpochRef.current;
+    if (!canUseWorkspace || !capturedUid || submitLockRef.current || isSubmitting) {
+      return {
+        ok: false,
+        committed: false,
+        partialSuccess: false,
+        reason: 'validation_error',
+        message: 'Workspace session busy or unauthenticated.',
+        collection: 'personal_accuracy_summaries',
+        sourceEvaluationCount: 0,
+        committedCount: 0,
+        failedCount: 0,
+        succeededSummaries: [],
+        failedSummaries: [],
+      };
+    }
+    const isStaleSession = () =>
+      activeUidRef.current !== capturedUid ||
+      workspaceEpochRef.current !== capturedEpoch;
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const res = await recomputePersonalAccuracySummaries({
+        ...input,
+        expectedOwnerUid: capturedUid,
+      });
+      if (isStaleSession()) {
+        return {
+          ok: false,
+          committed: 'unverified',
+          partialSuccess: false,
+          reason: 'verification_failed',
+          message: 'Account changed during accuracy recomputation.',
+          collection: 'personal_accuracy_summaries',
+          sourceEvaluationCount: 0,
+          committedCount: 0,
+          failedCount: 0,
+          succeededSummaries: [],
+          failedSummaries: [],
+        };
+      }
+      await loadWorkspaceData({
+        preserveForecastsOnError: true,
+        expectedUid: capturedUid,
+        expectedEpoch: capturedEpoch,
+      });
+      return res;
+    } finally {
+      if (!isStaleSession()) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const handleCreateResearchEvidence = async (
+    input: CreateResearchEvidenceInput,
+  ): Promise<CreateResearchEvidenceResult> => {
+    const capturedUid = activeUid;
+    const capturedEpoch = workspaceEpochRef.current;
+    if (!canUseWorkspace || !capturedUid || submitLockRef.current || isSubmitting) {
+      return {
+        ok: false,
+        committed: false,
+        reason: 'validation_error',
+        message: 'Workspace session busy or unauthenticated.',
+        evidenceId: null,
+      };
+    }
+    const isStaleSession = () =>
+      activeUidRef.current !== capturedUid ||
+      workspaceEpochRef.current !== capturedEpoch;
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const res = await createResearchEvidence({
+        ...input,
+        ownerUid: capturedUid,
+      });
+      if (isStaleSession()) {
+        return {
+          ok: false,
+          committed: 'unverified',
+          reason: 'verification_failed',
+          message: 'Account changed while saving research evidence.',
+          evidenceId: null,
+        };
+      }
+      if (res.ok) {
+        await loadWorkspaceData({
+          forceRefreshEvidence: true,
+          preserveForecastsOnError: true,
+          expectedUid: capturedUid,
+          expectedEpoch: capturedEpoch,
+        });
+      }
+      return res;
+    } finally {
+      if (!isStaleSession()) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
+    }
+  };
+
   // Unauthorized / Unverified / Unconfigured Access Gates
   if (!canUseWorkspace) {
     return (
@@ -1618,6 +2129,76 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
             </p>
           </div>
         </div>
+
+        {/* Workspace Section Tabs */}
+        <div
+          role="tablist"
+          aria-label="Forecast Lab Sections"
+          className="mt-4 grid grid-cols-1 gap-2 border-t border-neutral-200 pt-4 sm:grid-cols-2 lg:grid-cols-4 dark:border-neutral-800"
+        >
+          {(
+            [
+              {
+                id: 'forecasts',
+                label: 'Pre-Release Forecasts',
+                countLabel: `${draftForecasts.length} drafts · ${lockedForecasts.length} locked`,
+              },
+              {
+                id: 'evidence',
+                label: 'Research Evidence',
+                countLabel:
+                  researchEvidenceState.status === 'ready'
+                    ? `${researchEvidenceState.data.length} evidence notes`
+                    : '0 evidence notes',
+              },
+              {
+                id: 'snapshots',
+                label: 'Market Snapshots',
+                countLabel:
+                  personalSnapshotsState.status === 'ready'
+                    ? `${personalSnapshotsState.data.length} personal snapshots`
+                    : '0 personal snapshots',
+              },
+              {
+                id: 'evaluate',
+                label: 'Evaluations & Accuracy',
+                countLabel:
+                  personalEvaluationsState.status === 'ready'
+                    ? `${personalEvaluationsState.data.length} personal evals`
+                    : '0 personal evals',
+              },
+            ] as const
+          ).map((tab) => {
+            const isSelected = workspaceTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                type="button"
+                aria-selected={isSelected}
+                onClick={() => setWorkspaceTab(tab.id)}
+                className={`flex min-h-[44px] flex-col items-start justify-center rounded-lg border px-3.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-amber-500 ${
+                  isSelected
+                    ? 'border-amber-500 bg-neutral-950 text-white dark:border-amber-400 dark:bg-amber-400/10 dark:text-amber-300'
+                    : 'border-neutral-200 bg-neutral-50 text-neutral-800 hover:bg-neutral-100 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800'
+                }`}
+              >
+                <span className="text-sm font-semibold leading-tight">
+                  {tab.label}
+                </span>
+                <span
+                  className={`mt-0.5 font-mono text-[11px] tabular-nums ${
+                    isSelected
+                      ? 'text-amber-300 dark:text-amber-400'
+                      : 'text-neutral-500 dark:text-neutral-400'
+                  }`}
+                >
+                  {tab.countLabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </section>
 
       {/* Action Feedback Banners */}
@@ -1683,7 +2264,107 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
         </div>
       )}
 
+      {workspaceTab === 'evidence' && activeUid && (
+        <ResearchEvidencePanel
+          currentUid={activeUid}
+          releases={allReleases}
+          forecasts={allForecasts}
+          evidenceState={researchEvidenceState}
+          isSubmitting={isSubmitting}
+          onRefreshEvidence={() =>
+            void loadWorkspaceData({
+              forceRefreshEvidence: true,
+              preserveForecastsOnError: true,
+              expectedUid: activeUid,
+              expectedEpoch: workspaceEpochRef.current,
+            })
+          }
+          onCreateEvidence={handleCreateResearchEvidence}
+        />
+      )}
+
+      {workspaceTab === 'snapshots' && activeUid && (
+        <StageESnapshotPanel
+          mode="researcher"
+          currentUid={activeUid}
+          releases={allReleases}
+          primarySnapshotsState={personalSnapshotsState}
+          sharedReferenceSnapshotsState={sharedSnapshotsState}
+          isSubmitting={isSubmitting}
+          onRefreshSnapshots={() =>
+            void loadWorkspaceData({
+              preserveForecastsOnError: true,
+              expectedUid: activeUid,
+              expectedEpoch: workspaceEpochRef.current,
+            })
+          }
+          onCreateSnapshot={(input) =>
+            handleCreatePersonalSnapshot(
+              input as CreatePersonalMarketSnapshotInput,
+            )
+          }
+          onBackfillSnapshot={(input) =>
+            handleBackfillPersonalSnapshot(
+              input as BackfillPersonalMarketSnapshotInput,
+            )
+          }
+        />
+      )}
+
+      {workspaceTab === 'evaluate' && activeUid && (
+        <div className="space-y-6">
+          <StageEEvaluationPanel
+            mode="researcher"
+            currentUid={activeUid}
+            lockedForecasts={lockedForecasts}
+            releases={allReleases}
+            sharedSnapshots={
+              sharedSnapshotsState.status === 'ready'
+                ? sharedSnapshotsState.data
+                : []
+            }
+            personalSnapshots={
+              personalSnapshotsState.status === 'ready'
+                ? personalSnapshotsState.data
+                : []
+            }
+            evaluationsState={personalEvaluationsState}
+            initialForecastId={evaluateTargetForecastId}
+            isSubmitting={isSubmitting}
+            onRefreshEvaluations={() =>
+              void loadWorkspaceData({
+                preserveForecastsOnError: true,
+                expectedUid: activeUid,
+                expectedEpoch: workspaceEpochRef.current,
+              })
+            }
+            onPersistEvaluation={(input) =>
+              handlePersistPersonalEvaluation(
+                input as EvaluatePersonalForecastInput,
+              )
+            }
+          />
+
+          <StageEAccuracyPanel
+            mode="researcher"
+            currentUid={activeUid}
+            primarySummariesState={personalSummariesState}
+            secondaryVerifiedSummariesState={verifiedSummariesState}
+            isSubmitting={isSubmitting}
+            onRefreshSummaries={() =>
+              void loadWorkspaceData({
+                preserveForecastsOnError: true,
+                expectedUid: activeUid,
+                expectedEpoch: workspaceEpochRef.current,
+              })
+            }
+            onRecomputeSummaries={handleRecomputePersonalSummaries}
+          />
+        </div>
+      )}
+
       {/* Main Responsive Layout */}
+      {workspaceTab === 'forecasts' && (
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left Column: Create Pre-Release Forecast Form */}
         <section
@@ -2918,6 +3599,89 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
                               {lockedLabels.utcIso}
                             </p>
                           </div>
+
+                          {(() => {
+                            const matchingRelease =
+                              linkedRelease ??
+                              allReleases.find(
+                                (rel) =>
+                                  rel.indicatorId === forecast.indicatorId &&
+                                  rel.referencePeriod ===
+                                    forecast.referencePeriod &&
+                                  (rel.releaseStatus === 'released' ||
+                                    rel.releaseStatus === 'revised') &&
+                                  rel.actualValue !== null,
+                              ) ??
+                              null;
+
+                            const isReleased =
+                              matchingRelease !== null &&
+                              (matchingRelease.releaseStatus === 'released' ||
+                                matchingRelease.releaseStatus === 'revised') &&
+                              matchingRelease.actualValue !== null;
+
+                            const personalForForecast: EvaluationRecordDoc[] =
+                              personalEvaluationsState.status === 'ready'
+                                ? personalEvaluationsState.data.filter(
+                                    (e) => e.forecastId === forecast.id,
+                                  )
+                                : [];
+
+                            const verifiedForForecast: EvaluationRecordDoc[] =
+                              verifiedOutcomesState.status === 'ready'
+                                ? verifiedOutcomesState.data.filter(
+                                    (e) => e.forecastId === forecast.id,
+                                  )
+                                : [];
+
+                            const hasCurrentRevPersonal =
+                              isReleased &&
+                              personalForForecast.some((e) => {
+                                const parsed = parseRevisionAwareEvaluationId(
+                                  e.id,
+                                );
+                                return (
+                                  parsed?.revisionNumber ===
+                                  matchingRelease.revisionNumber
+                                );
+                              });
+
+                            return (
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3 text-xs dark:border-neutral-800/80">
+                                <div className="min-w-0 space-y-0.5 text-[11px] text-neutral-600 dark:text-neutral-400">
+                                  <p>
+                                    Personal Evals:{' '}
+                                    <span className="font-mono font-semibold text-neutral-900 dark:text-neutral-100">
+                                      {personalForForecast.length}
+                                    </span>{' '}
+                                    · Admin Verified:{' '}
+                                    <span className="font-mono font-semibold text-neutral-900 dark:text-neutral-100">
+                                      {verifiedForForecast.length}
+                                    </span>
+                                  </p>
+                                  {isReleased && !hasCurrentRevPersonal && (
+                                    <p className="font-mono text-amber-700 dark:text-amber-400">
+                                      Release rev{matchingRelease.revisionNumber}{' '}
+                                      published ({String(matchingRelease.actualValue)}) — ready for evaluation
+                                    </p>
+                                  )}
+                                </div>
+
+                                {isReleased && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEvaluateTargetForecastId(forecast.id);
+                                      setWorkspaceTab('evaluate');
+                                    }}
+                                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-lg border border-amber-500 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-neutral-950 transition-colors hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-amber-500 dark:border-amber-500/70 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-950/50"
+                                  >
+                                    Evaluate Forecast
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </article>
                       );
                     })}
@@ -2928,6 +3692,7 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
           )}
         </section>
       </div>
+      )}
     </div>
   );
 }

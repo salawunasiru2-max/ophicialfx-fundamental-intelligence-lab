@@ -1339,18 +1339,41 @@ async function evaluateAndPersistInternal(params: {
 
   try {
     // 1) Read authoritative server forecast
-    const forecastSnap = await getDocFromServer(
-      doc(services.db, PRE_RELEASE_FORECASTS_COLLECTION, params.forecastId),
-    );
-    if (!forecastSnap.exists()) {
-      return evalFailure(
-        'not_found',
-        `Forecast "${params.forecastId}" was not found on the server.`,
-        null,
+    let rawForecastData: Record<string, unknown>;
+    if (params.mode === 'personal') {
+      const ownerForecastsSnap = await getDocsFromServer(
+        query(
+          collection(services.db, PRE_RELEASE_FORECASTS_COLLECTION),
+          where('ownerUid', '==', params.authorizedByUid),
+        ),
       );
+      const matchedForecastDoc = ownerForecastsSnap.docs.find(
+        (d) => d.id === params.forecastId,
+      );
+      if (!matchedForecastDoc) {
+        return evalFailure(
+          'not_found',
+          `Forecast "${params.forecastId}" was not found on the server.`,
+          null,
+        );
+      }
+      rawForecastData = matchedForecastDoc.data() as Record<string, unknown>;
+    } else {
+      const forecastSnap = await getDocFromServer(
+        doc(services.db, PRE_RELEASE_FORECASTS_COLLECTION, params.forecastId),
+      );
+      if (!forecastSnap.exists()) {
+        return evalFailure(
+          'not_found',
+          `Forecast "${params.forecastId}" was not found on the server.`,
+          null,
+        );
+      }
+      rawForecastData = forecastSnap.data() as Record<string, unknown>;
     }
+
     const parsedForecast = toEvaluationForecastInput(
-      forecastSnap.data() as Record<string, unknown>,
+      rawForecastData,
       params.forecastId,
     );
     if (!parsedForecast) {
@@ -1427,19 +1450,41 @@ async function evaluateAndPersistInternal(params: {
           ? SHARED_MARKET_SNAPSHOTS_COLLECTION
           : PERSONAL_MARKET_SNAPSHOTS_COLLECTION;
 
-      const snapshotSnap = await getDocFromServer(
-        doc(services.db, snapCollection, requestedSnapshotId),
-      );
-      if (!snapshotSnap.exists()) {
-        return evalFailure(
-          'snapshot_not_found',
-          `Market snapshot "${requestedSnapshotId}" was not found in /${snapCollection}.`,
-          null,
+      let rawSnapshotData: Record<string, unknown>;
+      if (targetSnapshotSource === 'personal') {
+        const ownerSnapshotsSnap = await getDocsFromServer(
+          query(
+            collection(services.db, PERSONAL_MARKET_SNAPSHOTS_COLLECTION),
+            where('ownerUid', '==', params.authorizedByUid),
+          ),
         );
+        const matchedSnapshotDoc = ownerSnapshotsSnap.docs.find(
+          (d) => d.id === requestedSnapshotId,
+        );
+        if (!matchedSnapshotDoc) {
+          return evalFailure(
+            'snapshot_not_found',
+            `Market snapshot "${requestedSnapshotId}" was not found in /${snapCollection}.`,
+            null,
+          );
+        }
+        rawSnapshotData = matchedSnapshotDoc.data() as Record<string, unknown>;
+      } else {
+        const snapshotSnap = await getDocFromServer(
+          doc(services.db, snapCollection, requestedSnapshotId),
+        );
+        if (!snapshotSnap.exists()) {
+          return evalFailure(
+            'snapshot_not_found',
+            `Market snapshot "${requestedSnapshotId}" was not found in /${snapCollection}.`,
+            null,
+          );
+        }
+        rawSnapshotData = snapshotSnap.data() as Record<string, unknown>;
       }
 
       const parsedSnapshot = toEvaluationSnapshotInput(
-        snapshotSnap.data() as Record<string, unknown>,
+        rawSnapshotData,
         requestedSnapshotId,
       );
       if (!parsedSnapshot) {
@@ -1524,13 +1569,29 @@ async function evaluateAndPersistInternal(params: {
 
   // Enforce create-only duplicate guard via authoritative server read
   try {
-    const existingSnap = await getDocFromServer(evalRef);
-    if (existingSnap.exists()) {
-      return evalFailure(
-        'duplicate_evaluation',
-        `Evaluation "${evaluationId}" already exists in /${targetCollection}; evaluation records are create-only and cannot be overwritten.`,
-        evaluationId,
+    if (params.mode === 'personal') {
+      const existingPersonalEvalsSnap = await getDocsFromServer(
+        query(
+          collection(services.db, PERSONAL_EVALUATIONS_COLLECTION),
+          where('ownerUid', '==', params.authorizedByUid),
+        ),
       );
+      if (existingPersonalEvalsSnap.docs.some((d) => d.id === evaluationId)) {
+        return evalFailure(
+          'duplicate_evaluation',
+          `Evaluation "${evaluationId}" already exists in /${targetCollection}; evaluation records are create-only and cannot be overwritten.`,
+          evaluationId,
+        );
+      }
+    } else {
+      const existingSnap = await getDocFromServer(evalRef);
+      if (existingSnap.exists()) {
+        return evalFailure(
+          'duplicate_evaluation',
+          `Evaluation "${evaluationId}" already exists in /${targetCollection}; evaluation records are create-only and cannot be overwritten.`,
+          evaluationId,
+        );
+      }
     }
   } catch (error) {
     return classifyFirestoreEvalError(error, evaluationId);
@@ -1935,6 +1996,42 @@ async function persistAccuracySummaryEntries(params: {
     };
   }
 
+  let existingPersonalSummaryMap: Map<string, Record<string, unknown>> | null =
+    null;
+
+  if (collectionName === PERSONAL_ACCURACY_SUMMARIES_COLLECTION) {
+    try {
+      const existingSummariesSnap = await getDocsFromServer(
+        query(
+          collection(services.db, PERSONAL_ACCURACY_SUMMARIES_COLLECTION),
+          where('ownerUid', '==', authorizedByUid),
+        ),
+      );
+      existingPersonalSummaryMap = new Map<string, Record<string, unknown>>();
+      for (const summaryDoc of existingSummariesSnap.docs) {
+        existingPersonalSummaryMap.set(
+          summaryDoc.id,
+          summaryDoc.data() as Record<string, unknown>,
+        );
+      }
+    } catch (error) {
+      const classified = classifyFirestoreEvalError(error, null);
+      return {
+        ok: false,
+        committed: false,
+        partialSuccess: false,
+        reason: classified.reason,
+        message: classified.message,
+        collection: collectionName,
+        sourceEvaluationCount,
+        committedCount: 0,
+        failedCount: 0,
+        succeededSummaries: [],
+        failedSummaries: [],
+      };
+    }
+  }
+
   const succeededSummaries: AccuracySummaryWriteItemResult[] = [];
   const failedSummaries: AccuracySummaryWriteItemFailure[] = [];
 
@@ -1943,11 +2040,21 @@ async function persistAccuracySummaryEntries(params: {
     let operation: 'created' | 'updated' = 'created';
 
     try {
-      const existingSnap = await getDocFromServer(summaryRef);
-      if (existingSnap.exists()) {
+      let existingSummaryRaw: Record<string, unknown> | null = null;
+      if (existingPersonalSummaryMap !== null) {
+        existingSummaryRaw =
+          existingPersonalSummaryMap.get(entry.summaryId) ?? null;
+      } else {
+        const existingSnap = await getDocFromServer(summaryRef);
+        if (existingSnap.exists()) {
+          existingSummaryRaw = existingSnap.data() as Record<string, unknown>;
+        }
+      }
+
+      if (existingSummaryRaw !== null) {
         operation = 'updated';
         const existingParsed = toExistingSummarySnapshot(
-          existingSnap.data() as Record<string, unknown>,
+          existingSummaryRaw,
           entry.summaryId,
         );
         if (!existingParsed) {

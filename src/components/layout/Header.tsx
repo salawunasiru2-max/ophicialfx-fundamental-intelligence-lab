@@ -6,7 +6,7 @@ import type { WorkspaceSectionId } from '../../types/macro';
 const SECTION_TITLES: Record<WorkspaceSectionId, string> = {
   overview: 'Lab Overview',
   indicators: 'USD Indicator Registry',
-  'forecast-scaffold': 'Pre-Release Scaffold',
+  'forecast-scaffold': 'Forecast Workspace',
   architecture: 'Architecture & Quotas',
   'admin-releases': 'Admin Release Management',
 };

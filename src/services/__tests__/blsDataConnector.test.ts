@@ -989,11 +989,15 @@ describe('BLS Browser GET Transport (Simple CORS, 1 Series / Request, 3-Year Lim
 
   it('rejects unverified series IDs, malformed GET JSON/data, HTTP errors, HTTP 429, and enforces daily 25-query budget', async () => {
     const fetchMock = vi.fn();
+    const dayNow = Date.UTC(2026, 11, 7, 16, 0, 0);
 
     // 1. Unverified/non-BLS indicator blocked without fetch
     const badTarget = await fetchVerifiedBlsSeriesViaBrowserGet(
       { indicatorId: 'usd-retail' },
-      { fetchFn: fetchMock as unknown as typeof fetch },
+      {
+        fetchFn: fetchMock as unknown as typeof fetch,
+        nowFn: () => dayNow,
+      },
     );
     expect(badTarget.ok).toBe(false);
     if (!badTarget.ok) expect(badTarget.error.code).toBe('INVALID_SERIES_ID');
@@ -1003,7 +1007,11 @@ describe('BLS Browser GET Transport (Simple CORS, 1 Series / Request, 3-Year Lim
     fetchMock.mockResolvedValueOnce(new Response('not-json', { status: 200 }));
     const badJson = await fetchVerifiedBlsSeriesViaBrowserGet(
       { seriesId: 'LNS14000000' },
-      { fetchFn: fetchMock as unknown as typeof fetch, minRequestIntervalMs: 0 },
+      {
+        fetchFn: fetchMock as unknown as typeof fetch,
+        nowFn: () => dayNow,
+        minRequestIntervalMs: 0,
+      },
     );
     expect(badJson.ok).toBe(false);
     if (!badJson.ok) expect(badJson.error.code).toBe('MALFORMED_RESPONSE');
@@ -1016,6 +1024,7 @@ describe('BLS Browser GET Transport (Simple CORS, 1 Series / Request, 3-Year Lim
       { seriesId: 'LNS14000000' },
       {
         fetchFn: fetchMock as unknown as typeof fetch,
+        nowFn: () => dayNow,
         minRequestIntervalMs: 0,
         maxRetries: 2,
         retryDelayMs: 0,
@@ -1029,7 +1038,6 @@ describe('BLS Browser GET Transport (Simple CORS, 1 Series / Request, 3-Year Lim
     }
 
     // 4. Exhaust remaining daily quota (2 used so far -> 23 more allowed, 26th blocked)
-    const dayNow = Date.UTC(2026, 11, 7, 16, 0, 0);
     for (let i = 0; i < 23; i += 1) {
       fetchMock.mockResolvedValueOnce(
         jsonResponse({

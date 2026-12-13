@@ -61,6 +61,18 @@ const hoisted = vi.hoisted(() => {
     mockLockPreReleaseForecast: vi.fn(),
     mockDeleteForecastDraft: vi.fn(),
     mockFetchEconomicReleasesReadOnly: vi.fn(),
+    mockFetchPersonalMarketSnapshots: vi.fn(),
+    mockFetchSharedMarketSnapshots: vi.fn(),
+    mockCreatePersonalMarketSnapshot: vi.fn(),
+    mockBackfillPersonalMarketSnapshot: vi.fn(),
+    mockFetchPersonalEvaluations: vi.fn(),
+    mockFetchVerifiedOutcomes: vi.fn(),
+    mockEvaluateAndPersistPersonalForecast: vi.fn(),
+    mockFetchPersonalAccuracySummaries: vi.fn(),
+    mockFetchVerifiedAccuracySummaries: vi.fn(),
+    mockRecomputePersonalAccuracySummaries: vi.fn(),
+    mockFetchResearchEvidenceReadOnly: vi.fn(),
+    mockCreateResearchEvidence: vi.fn(),
   };
 });
 
@@ -86,8 +98,31 @@ vi.mock('../../../services/firestoreMacroReadService', async (importOriginal) =>
   return {
     ...actual,
     fetchEconomicReleasesReadOnly: hoisted.mockFetchEconomicReleasesReadOnly,
+    fetchResearchEvidenceReadOnly: hoisted.mockFetchResearchEvidenceReadOnly,
   };
 });
+
+vi.mock('../../../services/researchEvidenceService', () => ({
+  createResearchEvidence: hoisted.mockCreateResearchEvidence,
+}));
+
+vi.mock('../../../services/marketSnapshotService', () => ({
+  fetchPersonalMarketSnapshots: hoisted.mockFetchPersonalMarketSnapshots,
+  fetchSharedMarketSnapshots: hoisted.mockFetchSharedMarketSnapshots,
+  createPersonalMarketSnapshot: hoisted.mockCreatePersonalMarketSnapshot,
+  backfillPersonalMarketSnapshot: hoisted.mockBackfillPersonalMarketSnapshot,
+}));
+
+vi.mock('../../../services/forecastEvaluationService', () => ({
+  fetchPersonalEvaluations: hoisted.mockFetchPersonalEvaluations,
+  fetchVerifiedOutcomes: hoisted.mockFetchVerifiedOutcomes,
+  evaluateAndPersistPersonalForecast:
+    hoisted.mockEvaluateAndPersistPersonalForecast,
+  fetchPersonalAccuracySummaries: hoisted.mockFetchPersonalAccuracySummaries,
+  fetchVerifiedAccuracySummaries: hoisted.mockFetchVerifiedAccuracySummaries,
+  recomputePersonalAccuracySummaries:
+    hoisted.mockRecomputePersonalAccuracySummaries,
+}));
 
 function makeTimestamp(iso: string): Timestamp {
   const ms = Date.parse(iso);
@@ -275,6 +310,18 @@ describe('ForecastWorkspaceView (Stage D2)', () => {
     hoisted.mockLockPreReleaseForecast.mockReset();
     hoisted.mockDeleteForecastDraft.mockReset();
     hoisted.mockFetchEconomicReleasesReadOnly.mockReset();
+    hoisted.mockFetchPersonalMarketSnapshots.mockReset();
+    hoisted.mockFetchSharedMarketSnapshots.mockReset();
+    hoisted.mockCreatePersonalMarketSnapshot.mockReset();
+    hoisted.mockBackfillPersonalMarketSnapshot.mockReset();
+    hoisted.mockFetchPersonalEvaluations.mockReset();
+    hoisted.mockFetchVerifiedOutcomes.mockReset();
+    hoisted.mockEvaluateAndPersistPersonalForecast.mockReset();
+    hoisted.mockFetchPersonalAccuracySummaries.mockReset();
+    hoisted.mockFetchVerifiedAccuracySummaries.mockReset();
+    hoisted.mockRecomputePersonalAccuracySummaries.mockReset();
+    hoisted.mockFetchResearchEvidenceReadOnly.mockReset();
+    hoisted.mockCreateResearchEvidence.mockReset();
 
     hoisted.mockFetchEconomicReleasesReadOnly.mockResolvedValue({
       status: 'ready',
@@ -287,6 +334,49 @@ describe('ForecastWorkspaceView (Stage D2)', () => {
       status: 'ready',
       data: [makeSampleDraftZero(), makeSampleLockedForecast()],
       ownerUid: 'researcher-uid-1',
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchPersonalMarketSnapshots.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchSharedMarketSnapshots.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchPersonalEvaluations.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchVerifiedOutcomes.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchPersonalAccuracySummaries.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchVerifiedAccuracySummaries.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchResearchEvidenceReadOnly.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      source: 'firestore',
       fetchedAtIso: '2026-12-10T12:00:00.000Z',
     });
   });
@@ -321,6 +411,7 @@ describe('ForecastWorkspaceView (Stage D2)', () => {
     expect(hoisted.authState.signIn).toHaveBeenCalledTimes(1);
     expect(hoisted.mockFetchMyForecasts).not.toHaveBeenCalled();
     expect(hoisted.mockFetchEconomicReleasesReadOnly).not.toHaveBeenCalled();
+    expect(hoisted.mockFetchResearchEvidenceReadOnly).not.toHaveBeenCalled();
 
     // Unverified email
     Object.assign(hoisted.authState, {
@@ -337,6 +428,7 @@ describe('ForecastWorkspaceView (Stage D2)', () => {
     );
     expect(hoisted.authState.refreshAccessStatus).toHaveBeenCalledTimes(1);
     expect(hoisted.mockFetchMyForecasts).not.toHaveBeenCalled();
+    expect(hoisted.mockFetchResearchEvidenceReadOnly).not.toHaveBeenCalled();
 
     // Unconfigured Firebase
     Object.assign(hoisted.authState, {
@@ -1881,5 +1973,462 @@ describe('ForecastWorkspaceView (Stage D2)', () => {
     expect(within(linkedCard).getByLabelText(/Confidence Note/i)).toHaveClass(
       'focus-visible:outline-2',
     );
+  });
+
+  it('18. Stage E2: Researcher manages personal market snapshots, backfills null slots, and inspects read-only shared snapshots', async () => {
+    const user = userEvent.setup();
+
+    const personalSnap = {
+      id: 'personal__researcher-uid-1__usd-ppi-core__2026-10__DXY',
+      ownerUid: 'researcher-uid-1',
+      releaseId: 'usd-ppi-core__2026-10',
+      indicatorId: 'usd-ppi-core',
+      pairSymbol: 'DXY',
+      verificationStatus: 'personal_unverified' as const,
+      sourceName: 'TradingView',
+      sourceUrl: 'https://www.tradingview.com/symbols/TVC-DXY/',
+      releaseTimestampUtc: makeTimestamp('2026-11-14T13:30:00Z'),
+      collectedUtc: makeTimestamp('2026-11-14T13:50:00Z'),
+      priceAtRelease: 105.0,
+      priceAt15m: null,
+      priceAt30m: null,
+      priceAt1h: null,
+      priceAt4h: null,
+      createdAt: makeTimestamp('2026-11-14T13:50:00Z'),
+      updatedAt: makeTimestamp('2026-11-14T13:50:00Z'),
+    };
+
+    const sharedRefSnap = {
+      id: 'shared__usd-ppi-core__2026-10__EURUSD',
+      ownerUid: null,
+      releaseId: 'usd-ppi-core__2026-10',
+      indicatorId: 'usd-ppi-core',
+      pairSymbol: 'EURUSD',
+      verificationStatus: 'admin_verified' as const,
+      sourceName: 'ECB Reference',
+      sourceUrl: 'https://www.ecb.europa.eu/',
+      releaseTimestampUtc: makeTimestamp('2026-11-14T13:30:00Z'),
+      collectedUtc: makeTimestamp('2026-11-14T13:50:00Z'),
+      priceAtRelease: 1.07,
+      priceAt15m: 1.072,
+      priceAt30m: null,
+      priceAt1h: null,
+      priceAt4h: null,
+      createdAt: makeTimestamp('2026-11-14T13:50:00Z'),
+      updatedAt: makeTimestamp('2026-11-14T13:50:00Z'),
+    };
+
+    hoisted.mockFetchPersonalMarketSnapshots.mockResolvedValue({
+      status: 'ready',
+      data: [personalSnap],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+    hoisted.mockFetchSharedMarketSnapshots.mockResolvedValue({
+      status: 'ready',
+      data: [sharedRefSnap],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    render(<ForecastWorkspaceView onNavigate={vi.fn()} />);
+    await screen.findByLabelText(
+      'Locked forecast researcher-uid-1__usd-ppi-core__2026-10',
+    );
+
+    await user.click(screen.getByRole('tab', { name: /Market Snapshots/i }));
+
+    expect(
+      screen.getByText(/Your Personal Market Snapshots \(Unverified\)/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Shared Reference Snapshots \(Admin Verified · Read-Only\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/EURUSD · usd-ppi-core__2026-10/i)).toBeInTheDocument();
+
+    // Create new personal snapshot
+    await user.type(
+      screen.getByLabelText(/Market Data Source Name/i),
+      'Broker Feed',
+    );
+    await user.type(
+      screen.getByLabelText(/Source HTTPS URL/i),
+      'https://example.com/feed',
+    );
+    await user.type(screen.getByLabelText(/Release \(T0\)/i), '104.8');
+
+    hoisted.mockCreatePersonalMarketSnapshot.mockResolvedValueOnce({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      collection: 'personal_market_snapshots',
+      snapshotId: personalSnap.id,
+      docPath: `personal_market_snapshots/${personalSnap.id}`,
+      authorizedByUid: 'researcher-uid-1',
+      document: personalSnap,
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /Review Personal Snapshot/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Save Snapshot/i }),
+    );
+
+    expect(hoisted.mockCreatePersonalMarketSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ownerUid: 'researcher-uid-1',
+        sourceName: 'Broker Feed',
+        priceAtRelease: 104.8,
+        confirmWrite: true,
+      }),
+    );
+
+    // Null-only backfill on personal snapshot
+    const card = screen.getByRole('article', {
+      name: `Snapshot ${personalSnap.id}`,
+    });
+    await user.click(
+      within(card).getByRole('button', { name: /Backfill Null Slots/i }),
+    );
+    await user.type(
+      within(card).getByLabelText(/\+15m Horizon \(Currently null\)/i),
+      '104.5',
+    );
+
+    hoisted.mockBackfillPersonalMarketSnapshot.mockResolvedValueOnce({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      collection: 'personal_market_snapshots',
+      snapshotId: personalSnap.id,
+      docPath: `personal_market_snapshots/${personalSnap.id}`,
+      authorizedByUid: 'researcher-uid-1',
+      document: { ...personalSnap, priceAt15m: 104.5 },
+    });
+
+    await user.click(
+      within(card).getByRole('button', { name: /Review Backfill/i }),
+    );
+    await user.click(
+      within(card).getByRole('button', { name: /Confirm Backfill/i }),
+    );
+
+    expect(hoisted.mockBackfillPersonalMarketSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        snapshotId: personalSnap.id,
+        expectedOwnerUid: 'researcher-uid-1',
+        priceAt15m: 104.5,
+        confirmWrite: true,
+      }),
+    );
+  });
+
+  it('19. Stage E2: Researcher evaluates released locked forecast from card CTA, separates Personal vs Verified accuracy, and isolates Stage E state across UID switch', async () => {
+    const user = userEvent.setup();
+
+    hoisted.mockFetchPersonalAccuracySummaries.mockResolvedValue({
+      status: 'ready',
+      data: [
+        {
+          id: 'personal__researcher-uid-1__ALL_USD__usd_reaction__15m',
+          ownerUid: 'researcher-uid-1',
+          indicatorScope: 'ALL_USD',
+          metricScope: 'usd_reaction',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 2,
+          correctCount: 1,
+          incorrectCount: 1,
+          inconclusiveCount: 0,
+          accuracyRate: 0.5,
+          lastComputedUtc: makeTimestamp('2026-12-10T12:00:00Z'),
+          updatedAt: makeTimestamp('2026-12-10T12:00:00Z'),
+        },
+      ],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchVerifiedAccuracySummaries.mockResolvedValue({
+      status: 'ready',
+      data: [
+        {
+          id: 'verified__shared__ALL_USD__economic_forecast',
+          ownerUid: null,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 3,
+          correctCount: 0,
+          incorrectCount: 0,
+          inconclusiveCount: 3,
+          accuracyRate: null,
+          lastComputedUtc: makeTimestamp('2026-12-10T12:00:00Z'),
+          updatedAt: makeTimestamp('2026-12-10T12:00:00Z'),
+        },
+      ],
+      fetchedAtIso: '2026-12-10T12:00:00.000Z',
+    });
+
+    const { rerender } = render(<ForecastWorkspaceView onNavigate={vi.fn()} />);
+
+    const lockedCard = await screen.findByLabelText(
+      'Locked forecast researcher-uid-1__usd-ppi-core__2026-10',
+    );
+    await user.click(
+      within(lockedCard).getByRole('button', { name: /Evaluate Forecast/i }),
+    );
+
+    // Navigated directly to Evaluations & Accuracy with personal vs verified separation
+    expect(
+      screen.getByText(/Personal Accuracy Summaries \(Personal — Unverified\)/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Admin Verified Accuracy Summaries \(Official Read-Only\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('50%')).toBeInTheDocument();
+    expect(screen.getByText('null (N/A)')).toBeInTheDocument();
+
+    // Persist personal evaluation
+    hoisted.mockEvaluateAndPersistPersonalForecast.mockResolvedValueOnce({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      collection: 'personal_evaluations',
+      evaluationId: 'researcher-uid-1__usd-ppi-core__2026-10__rev0__15m',
+      docPath:
+        'personal_evaluations/researcher-uid-1__usd-ppi-core__2026-10__rev0__15m',
+      authorizedByUid: 'researcher-uid-1',
+      revisionNumber: 0,
+      overallStatus: 'mixed_inconclusive',
+      economicScoringDowngradedToInconclusive: false,
+      economicDowngradeReason: null,
+      document: {
+        id: 'researcher-uid-1__usd-ppi-core__2026-10__rev0__15m',
+        ownerUid: 'researcher-uid-1',
+        forecastId: 'researcher-uid-1__usd-ppi-core__2026-10',
+        releaseId: 'usd-ppi-core__2026-10',
+        snapshotSource: 'shared',
+        snapshotId: null,
+        indicatorId: 'usd-ppi-core',
+        evaluationHorizon: '15m',
+        economicOutcome: 'incorrect',
+        usdReactionOutcome: 'inconclusive',
+        economicErrorAmount: 0.1,
+        usdHorizonChangePct: null,
+        verificationTier: 'personal_unverified',
+        evaluationSource: 'client_browser',
+        evaluatedAt: makeTimestamp('2026-12-10T12:05:00Z'),
+        createdAt: makeTimestamp('2026-12-10T12:05:00Z'),
+        updatedAt: makeTimestamp('2026-12-10T12:05:00Z'),
+      },
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /Review Personal Evaluation/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Persist Evaluation/i }),
+    );
+
+    expect(hoisted.mockEvaluateAndPersistPersonalForecast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedOwnerUid: 'researcher-uid-1',
+        forecastId: 'researcher-uid-1__usd-ppi-core__2026-10',
+        releaseId: 'usd-ppi-core__2026-10',
+        horizon: '15m',
+        confirmWrite: true,
+      }),
+    );
+
+    // Switch authenticated user UID while mounted -> clears Stage E tab & prior user's summaries
+    hoisted.mockFetchMyForecasts.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      ownerUid: 'researcher-uid-2',
+      fetchedAtIso: '2026-12-10T12:10:00.000Z',
+    });
+    hoisted.mockFetchPersonalAccuracySummaries.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-12-10T12:10:00.000Z',
+    });
+
+    Object.assign(hoisted.authState, {
+      user: {
+        uid: 'researcher-uid-2',
+        email: 'researcher2@example.com',
+        displayName: 'Second Researcher',
+      },
+    });
+    rerender(<ForecastWorkspaceView onNavigate={vi.fn()} />);
+
+    expect(
+      await screen.findByText(/No pre-release forecasts saved yet/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('50%')).not.toBeInTheDocument();
+  });
+
+  it('20. Research Evidence: Verified researcher logs immutable evidence, refreshes cache/history, guards stale saves, and isolates across UID switch', async () => {
+    const user = userEvent.setup();
+
+    const savedEvidenceDoc = {
+      id: 'ev__usd-nfp__researcher-uid-1__saved',
+      ownerUid: 'researcher-uid-1',
+      indicatorId: 'usd-nfp',
+      releaseId: 'usd-nfp__2027-01',
+      forecastId: 'researcher-uid-1__usd-cpi-headline__2027-01',
+      title: 'ADP vs Survey Week Divergence Note',
+      sourceName: 'Bureau of Labor Statistics',
+      sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+      sourcePublishedUtc: null,
+      collectedUtc: makeTimestamp('2026-12-12T01:30:00Z'),
+      excerpt: 'Household vs establishment survey spread remains elevated.',
+      createdAt: makeTimestamp('2026-12-12T01:30:00Z'),
+    };
+
+    const { rerender } = render(<ForecastWorkspaceView onNavigate={vi.fn()} />);
+    await screen.findByLabelText(
+      'Locked forecast researcher-uid-1__usd-ppi-core__2026-10',
+    );
+
+    await user.click(screen.getByRole('tab', { name: /Research Evidence/i }));
+    expect(
+      screen.getByText(/No research evidence saved yet/i),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(
+      screen.getByLabelText(/Linked Release \(Optional\)/i),
+      'usd-nfp__2027-01',
+    );
+    await user.selectOptions(
+      screen.getByLabelText(/Linked Forecast \(Optional\)/i),
+      'researcher-uid-1__usd-cpi-headline__2027-01',
+    );
+    await user.type(
+      screen.getByLabelText(/Evidence Title/i),
+      'ADP vs Survey Week Divergence Note',
+    );
+    await user.type(
+      screen.getByLabelText(/Source Name/i),
+      'Bureau of Labor Statistics',
+    );
+    await user.type(
+      screen.getByLabelText(/Source HTTPS URL/i),
+      'https://www.bls.gov/news.release/empsit.nr0.htm',
+    );
+    await user.type(
+      screen.getByLabelText(/Research Excerpt/i),
+      'Household vs establishment survey spread remains elevated.',
+    );
+
+    hoisted.mockCreateResearchEvidence.mockResolvedValueOnce({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      evidenceId: savedEvidenceDoc.id,
+      docPath: `research_evidence/${savedEvidenceDoc.id}`,
+      ownerUid: 'researcher-uid-1',
+      document: savedEvidenceDoc,
+    });
+    hoisted.mockFetchResearchEvidenceReadOnly.mockResolvedValue({
+      status: 'ready',
+      data: [savedEvidenceDoc],
+      source: 'firestore',
+      fetchedAtIso: '2026-12-12T01:30:05.000Z',
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /Review Research Evidence/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Save Immutable Evidence/i }),
+    );
+
+    expect(hoisted.mockCreateResearchEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ownerUid: 'researcher-uid-1',
+        indicatorId: 'usd-nfp',
+        releaseId: 'usd-nfp__2027-01',
+        forecastId: 'researcher-uid-1__usd-cpi-headline__2027-01',
+        sourcePublishedUtcMs: null,
+      }),
+    );
+
+    expect(hoisted.mockFetchResearchEvidenceReadOnly).toHaveBeenLastCalledWith({
+      forceRefresh: true,
+    });
+    expect(
+      await screen.findByText('ADP vs Survey Week Divergence Note'),
+    ).toBeInTheDocument();
+
+    // Verify stale in-flight save does not pollute new user after UID switch
+    const deferredSave = createDeferred<{
+      ok: true;
+      committed: true;
+      verifiedByServerRead: true;
+      evidenceId: string;
+      docPath: string;
+      ownerUid: string;
+      document: typeof savedEvidenceDoc;
+    }>();
+    hoisted.mockCreateResearchEvidence.mockReturnValueOnce(deferredSave.promise);
+
+    await user.type(screen.getByLabelText(/Evidence Title/i), 'In-Flight Note');
+    await user.type(screen.getByLabelText(/Source Name/i), 'BLS');
+    await user.type(
+      screen.getByLabelText(/Source HTTPS URL/i),
+      'https://www.bls.gov/cpi',
+    );
+    await user.type(
+      screen.getByLabelText(/Research Excerpt/i),
+      'Will be stale after account switch.',
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Review Research Evidence/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Save Immutable Evidence/i }),
+    );
+
+    hoisted.mockFetchResearchEvidenceReadOnly.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      source: 'firestore',
+      fetchedAtIso: '2026-12-12T01:35:00.000Z',
+    });
+    hoisted.mockFetchMyForecasts.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      ownerUid: 'researcher-uid-2',
+      fetchedAtIso: '2026-12-12T01:35:00.000Z',
+    });
+
+    Object.assign(hoisted.authState, {
+      user: {
+        uid: 'researcher-uid-2',
+        email: 'researcher2@example.com',
+        displayName: 'Second Researcher',
+      },
+    });
+    rerender(<ForecastWorkspaceView onNavigate={vi.fn()} />);
+
+    await act(async () => {
+      deferredSave.resolve({
+        ok: true,
+        committed: true,
+        verifiedByServerRead: true,
+        evidenceId: 'ev__stale',
+        docPath: 'research_evidence/ev__stale',
+        ownerUid: 'researcher-uid-1',
+        document: savedEvidenceDoc,
+      });
+      await Promise.resolve();
+    });
+
+    await user.click(screen.getByRole('tab', { name: /Research Evidence/i }));
+    expect(
+      screen.queryByText('ADP vs Survey Week Divergence Note'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/No research evidence saved yet/i),
+    ).toBeInTheDocument();
   });
 });

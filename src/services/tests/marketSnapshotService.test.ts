@@ -50,6 +50,11 @@ const hoistedMocks = vi.hoisted(() => {
     nextReadbackOverride: null as
       | ((path: string) => Record<string, unknown> | null | undefined)
       | null,
+    nextGetDocsOverride: null as
+      | ((
+          collectionPath: string,
+        ) => Array<{ id: string; data: () => Record<string, unknown> }> | null)
+      | null,
     callLog: [] as string[],
   };
 
@@ -86,6 +91,11 @@ const mockSetDoc = vi.fn(async (ref: MockDocRef, data: Record<string, unknown>) 
     const err = state.nextSetError;
     state.nextSetError = null;
     throw err;
+  }
+  if (ref.path.startsWith('personal_market_snapshots/') && docs.has(ref.path)) {
+    const ruleErr = new Error('Missing or insufficient permissions.');
+    (ruleErr as Error & { code: string }).code = 'permission-denied';
+    throw ruleErr;
   }
   docs.set(ref.path, resolveSentinels(data));
 });
@@ -129,6 +139,14 @@ const mockGetDocFromServer = vi.fn(async (ref: MockDocRef) => {
     }
   }
   const found = docs.get(ref.path);
+  if (
+    ref.path.startsWith('personal_market_snapshots/') &&
+    (!found || found.ownerUid !== state.currentUser?.uid)
+  ) {
+    const ruleErr = new Error('Missing or insufficient permissions.');
+    (ruleErr as Error & { code: string }).code = 'permission-denied';
+    throw ruleErr;
+  }
   return {
     id: ref.id,
     exists: () => found !== undefined,
@@ -142,6 +160,12 @@ const mockGetDocsFromServer = vi.fn(async (q: MockQueryRef) => {
     const err = state.nextGetDocsError;
     state.nextGetDocsError = null;
     throw err;
+  }
+  if (state.nextGetDocsOverride) {
+    const override = state.nextGetDocsOverride(q.collectionPath);
+    if (override !== null) {
+      return { docs: override };
+    }
   }
   const matched: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   const prefix = `${q.collectionPath}/`;
@@ -275,6 +299,7 @@ describe('marketSnapshotService (Step E1-B)', () => {
     state.nextGetDocError = null;
     state.nextGetDocsError = null;
     state.nextReadbackOverride = null;
+    state.nextGetDocsOverride = null;
     state.callLog = [];
     setAdminUser();
     seedReleasedNfp();
@@ -456,7 +481,7 @@ describe('marketSnapshotService (Step E1-B)', () => {
     expect(spoofCreate.ok).toBe(false);
     if (!spoofCreate.ok) expect(spoofCreate.reason).toBe('ownership_mismatch');
 
-    // Switch to researcher_b: cannot backfill or read researcher_a's personal snapshot
+    // Switch to researcher_b: backfillPersonalMarketSnapshot excludes foreign docs cleanly via ownerUid query
     setResearcherUser('researcher_b', true);
     const crossBackfill = await backfillPersonalMarketSnapshot({
       snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
@@ -465,14 +490,15 @@ describe('marketSnapshotService (Step E1-B)', () => {
     });
     expect(crossBackfill.ok).toBe(false);
     if (!crossBackfill.ok) {
-      expect(crossBackfill.reason).toBe('ownership_mismatch');
+      expect(crossBackfill.reason).toBe('not_found');
     }
 
+    // fetchMarketSnapshotById remains an untouched P2 getDocFromServer read path, so strict rules deny foreign access
     const crossRead = await fetchMarketSnapshotById(
       'personal',
       'researcher_a__usd-nfp__2026-11__EURUSD',
     );
-    expect(crossRead.status).toBe('ownership_mismatch');
+    expect(crossRead.status).toBe('permission_denied');
 
     // Researcher B list returns empty while researcher A sees their snapshot
     const listB = await fetchPersonalMarketSnapshots();
@@ -597,5 +623,223 @@ describe('marketSnapshotService (Step E1-B)', () => {
 
     const readPermDenied = await fetchPersonalMarketSnapshots();
     expect(readPermDenied.status).toBe('permission_denied');
+  });
+
+  it('creates personal snapshots via ownerUid query without pre-write getDocFromServer, preserves shared check, and blocks duplicates without retrying', async () => {
+    setResearcherUser('researcher_a', true);
+    state.callLog = [];
+
+    const createdPersonal = await createPersonalMarketSnapshot({
+      releaseId: 'usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'USDJPY',
+      sourceName: 'Broker Terminal',
+      sourceUrl: 'https://example.org/usdjpy',
+      priceAtRelease: 152.35,
+      confirmWrite: true,
+    });
+    expect(createdPersonal.ok).toBe(true);
+    if (!createdPersonal.ok) return;
+
+    const personalPath =
+      'personal_market_snapshots/researcher_a__usd-nfp__2026-11__USDJPY';
+    expect(state.callLog).toEqual([
+      'getDocFromServer:economic_releases/usd-nfp__2026-11',
+      'getDocsFromServer:personal_market_snapshots',
+      `setDoc:${personalPath}`,
+      `getDocFromServer:${personalPath}`,
+    ]);
+
+    const existingDoc = { ...docs.get(personalPath) };
+    state.callLog = [];
+    const dupPersonal = await createPersonalMarketSnapshot({
+      releaseId: 'usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'USDJPY',
+      sourceName: 'Broker Terminal',
+      sourceUrl: 'https://example.org/usdjpy',
+      priceAtRelease: 153.0,
+      confirmWrite: true,
+    });
+    expect(dupPersonal.ok).toBe(false);
+    if (!dupPersonal.ok) {
+      expect(dupPersonal.committed).toBe(false);
+      expect(dupPersonal.reason).toBe('duplicate_snapshot');
+    }
+    expect(docs.get(personalPath)).toEqual(existingDoc);
+    expect(state.callLog).toEqual([
+      'getDocFromServer:economic_releases/usd-nfp__2026-11',
+      'getDocsFromServer:personal_market_snapshots',
+    ]);
+
+    // Shared snapshots keep their existing getDocFromServer duplicate check
+    setAdminUser();
+    state.callLog = [];
+    const createdShared = await createSharedMarketSnapshot({
+      releaseId: 'usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'USDJPY',
+      sourceName: 'Official Feed',
+      sourceUrl: 'https://example.org/shared-usdjpy',
+      priceAtRelease: 152.35,
+      confirmWrite: true,
+    });
+    expect(createdShared.ok).toBe(true);
+    const sharedPath = 'shared_market_snapshots/usd-nfp__2026-11__USDJPY';
+    expect(state.callLog).toEqual([
+      'getDocFromServer:economic_releases/usd-nfp__2026-11',
+      `getDocFromServer:${sharedPath}`,
+      `setDoc:${sharedPath}`,
+      `getDocFromServer:${sharedPath}`,
+    ]);
+
+    // Personal snapshot setDoc failure does not retry
+    setResearcherUser('researcher_a', true);
+    state.nextSetError = Object.assign(
+      new Error('Missing or insufficient permissions.'),
+      { code: 'permission-denied' },
+    );
+    const callsBefore = mockSetDoc.mock.calls.length;
+    const failedPersonal = await createPersonalMarketSnapshot({
+      releaseId: 'usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'GBPUSD',
+      sourceName: 'Broker Terminal',
+      sourceUrl: 'https://example.org/gbpusd',
+      priceAtRelease: 1.27,
+      confirmWrite: true,
+    });
+    expect(failedPersonal.ok).toBe(false);
+    if (!failedPersonal.ok) {
+      expect(failedPersonal.committed).toBe(false);
+      expect(failedPersonal.reason).toBe('permission_denied');
+    }
+    expect(mockSetDoc).toHaveBeenCalledTimes(callsBefore + 1);
+  });
+
+  it('backfills personal snapshots via ownerUid query without pre-write getDocFromServer and preserves shared snapshot behavior', async () => {
+    setResearcherUser('researcher_a', true);
+    const created = await createPersonalMarketSnapshot({
+      releaseId: 'usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'EURUSD',
+      sourceName: 'Broker Feed',
+      sourceUrl: 'https://example.org/eurusd',
+      priceAtRelease: 1.081,
+      confirmWrite: true,
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const personalPath = `personal_market_snapshots/${created.snapshotId}`;
+
+    // 1. Missing personal snapshot returns not_found with zero personal getDocFromServer or updateDoc calls
+    state.callLog = [];
+    vi.clearAllMocks();
+    const missingBackfill = await backfillPersonalMarketSnapshot({
+      snapshotId: 'researcher_a__usd-nfp__2099-01__EURUSD',
+      priceAt15m: 1.082,
+      confirmWrite: true,
+    });
+    expect(missingBackfill.ok).toBe(false);
+    if (!missingBackfill.ok) {
+      expect(missingBackfill.committed).toBe(false);
+      expect(missingBackfill.reason).toBe('not_found');
+    }
+    expect(state.callLog).toEqual(['getDocsFromServer:personal_market_snapshots']);
+    expect(mockGetDocFromServer).not.toHaveBeenCalled();
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
+
+    // 2. Foreign personal snapshot returns not_found for another researcher without probing getDocFromServer
+    setResearcherUser('researcher_b', true);
+    state.callLog = [];
+    vi.clearAllMocks();
+    const foreignBackfill = await backfillPersonalMarketSnapshot({
+      snapshotId: created.snapshotId,
+      priceAt15m: 1.082,
+      confirmWrite: true,
+    });
+    expect(foreignBackfill.ok).toBe(false);
+    if (!foreignBackfill.ok) {
+      expect(foreignBackfill.committed).toBe(false);
+      expect(foreignBackfill.reason).toBe('not_found');
+    }
+    expect(state.callLog).toEqual(['getDocsFromServer:personal_market_snapshots']);
+    expect(mockGetDocFromServer).not.toHaveBeenCalled();
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
+
+    // Defense-in-depth: mismatched ownerUid injected via query is rejected before updateDoc
+    state.nextGetDocsOverride = () => [
+      { id: created.snapshotId, data: () => ({ ...docs.get(personalPath)! }) },
+    ];
+    const forgedBackfill = await backfillPersonalMarketSnapshot({
+      snapshotId: created.snapshotId,
+      priceAt15m: 1.082,
+      confirmWrite: true,
+    });
+    state.nextGetDocsOverride = null;
+    expect(forgedBackfill.ok).toBe(false);
+    if (!forgedBackfill.ok) {
+      expect(forgedBackfill.committed).toBe(false);
+      expect(forgedBackfill.reason).toBe('ownership_mismatch');
+    }
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
+
+    // 3. Valid owned personal snapshot backfill succeeds, preserves non-null prices, and enforces conflict protection
+    setResearcherUser('researcher_a', true);
+    state.callLog = [];
+    vi.clearAllMocks();
+    const conflictBackfill = await backfillPersonalMarketSnapshot({
+      snapshotId: created.snapshotId,
+      expectedUpdatedAtMs: state.serverNowMs - 10_000,
+      priceAt15m: 1.0825,
+      confirmWrite: true,
+    });
+    expect(conflictBackfill.ok).toBe(false);
+    if (!conflictBackfill.ok) {
+      expect(conflictBackfill.reason).toBe('conflict');
+    }
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
+
+    state.callLog = [];
+    vi.clearAllMocks();
+    const validBackfill = await backfillPersonalMarketSnapshot({
+      snapshotId: created.snapshotId,
+      expectedUpdatedAtMs: state.serverNowMs,
+      priceAt15m: 1.0825,
+      confirmWrite: true,
+    });
+    expect(validBackfill.ok).toBe(true);
+    if (validBackfill.ok) {
+      expect(validBackfill.document.priceAtRelease).toBe(1.081);
+      expect(validBackfill.document.priceAt15m).toBe(1.0825);
+      expect(validBackfill.verifiedByServerRead).toBe(true);
+    }
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:personal_market_snapshots',
+      `updateDoc:${personalPath}`,
+      `getDocFromServer:${personalPath}`,
+    ]);
+    expect(mockGetDocsFromServer.mock.calls[0][0].filters).toEqual([
+      { field: 'ownerUid', value: 'researcher_a' },
+    ]);
+
+    // 4. Shared snapshot backfill keeps its existing getDocFromServer pre-write check
+    setAdminUser();
+    state.callLog = [];
+    vi.clearAllMocks();
+    const missingSharedBackfill = await backfillSharedMarketSnapshot({
+      snapshotId: 'usd-nfp__2099-01__DXY',
+      priceAt15m: 105.2,
+      confirmWrite: true,
+    });
+    expect(missingSharedBackfill.ok).toBe(false);
+    if (!missingSharedBackfill.ok) {
+      expect(missingSharedBackfill.reason).toBe('not_found');
+    }
+    expect(state.callLog).toEqual([
+      'getDocFromServer:shared_market_snapshots/usd-nfp__2099-01__DXY',
+    ]);
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
   });
 });

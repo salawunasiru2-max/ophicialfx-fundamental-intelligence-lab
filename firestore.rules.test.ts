@@ -2546,4 +2546,658 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       await assertFails(deleteDoc(evidenceRef));
     });
   });
+
+  describe('6. Stage D/E Pre-Write Query, Missing-Document & Lifecycle Regression Guards', () => {
+    beforeEach(async () => {
+      // Top-level seedBaseFixtures() seeds PERSONAL_SNAPSHOT_A_ID for USER_A_UID.
+      // Clear it here so USER_A_UID starts with zero documents in all four owner-scoped collections.
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await deleteDoc(doc(ctx.firestore(), 'personal_market_snapshots', PERSONAL_SNAPSHOT_A_ID));
+      });
+    });
+
+    it('denies missing-document getDoc reads across all four owner-scoped collections for verified users', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
+
+      await assertFails(
+        getDoc(doc(userADb, 'pre_release_forecasts', `${USER_A_UID}__missing_forecast`)),
+      );
+      await assertFails(
+        getDoc(doc(adminDb, 'pre_release_forecasts', `${USER_A_UID}__missing_forecast`)),
+      );
+      await assertFails(
+        getDoc(doc(userADb, 'personal_market_snapshots', `${USER_A_UID}__missing_snapshot`)),
+      );
+      await assertFails(
+        getDoc(doc(userADb, 'personal_evaluations', `${USER_A_UID}__missing_evaluation`)),
+      );
+      await assertFails(
+        getDoc(doc(userADb, 'personal_accuracy_summaries', `${USER_A_UID}__missing_summary`)),
+      );
+    });
+
+    it('allows empty ownerUid equality queries when USER_A_UID has no records in each owner-scoped collection', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+
+      const collections = [
+        'pre_release_forecasts',
+        'personal_market_snapshots',
+        'personal_evaluations',
+        'personal_accuracy_summaries',
+      ] as const;
+
+      for (const collectionName of collections) {
+        const emptySnap = await assertSucceeds(
+          getDocs(
+            query(
+              collection(userADb, collectionName),
+              where('ownerUid', '==', USER_A_UID),
+            ),
+          ),
+        );
+        expect(emptySnap.empty).toBe(true);
+        expect(emptySnap.docs).toHaveLength(0);
+      }
+    });
+
+    it('blocks User B from querying User A pre_release_forecasts with ownerUid equality', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const userBDb = verifiedAuth(USER_B_UID, 'userb@example.com').firestore();
+      const draftId = `${USER_A_UID}__${INDICATOR_ID}__2099-01__cross_query_draft`;
+      const lockedId = `${USER_A_UID}__${INDICATOR_ID}__2099-01__cross_query_locked`;
+
+      await assertSucceeds(
+        setDoc(doc(userADb, 'pre_release_forecasts', draftId), {
+          id: draftId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_FUTURE_ID,
+          referencePeriod: '2099-01',
+          forecastValue: 205,
+          forecastRangeLow: 190,
+          forecastRangeHigh: 220,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'User A private draft.',
+          lockState: 'draft',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          lockedAt: null,
+        }),
+      );
+
+      await assertSucceeds(
+        setDoc(doc(userADb, 'pre_release_forecasts', lockedId), {
+          id: lockedId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_FUTURE_ID,
+          referencePeriod: '2099-01',
+          forecastValue: 210,
+          forecastRangeLow: 195,
+          forecastRangeHigh: 225,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'User A locked forecast.',
+          lockState: 'locked',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          lockedAt: serverTimestamp(),
+        }),
+      );
+
+      await assertFails(
+        getDocs(
+          query(
+            collection(userBDb, 'pre_release_forecasts'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+    });
+
+    it('supports pre_release_forecasts draft and locked creation flows with empty owner query, post-write readback, and duplicate rejection', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+
+      // 1. Draft flow: empty query -> setDoc -> getDoc -> duplicate setDoc fails
+      const emptyDrafts = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'pre_release_forecasts'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(emptyDrafts.empty).toBe(true);
+
+      const draftId = `${USER_A_UID}__${INDICATOR_ID}__2099-01__seq_draft`;
+      const draftRef = doc(userADb, 'pre_release_forecasts', draftId);
+      const buildDraftDoc = () => ({
+        id: draftId,
+        ownerUid: USER_A_UID,
+        indicatorId: INDICATOR_ID,
+        releaseId: RELEASE_FUTURE_ID,
+        referencePeriod: '2099-01',
+        forecastValue: 204,
+        forecastRangeLow: 185,
+        forecastRangeHigh: 220,
+        economicBias: 'inline',
+        usdDirectionPrediction: 'neutral',
+        usdPairScope: 'DXY',
+        confidenceNote: 'Draft lifecycle sequence.',
+        lockState: 'draft',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        lockedAt: null,
+      });
+
+      await assertSucceeds(setDoc(draftRef, buildDraftDoc()));
+      const draftReadback = await assertSucceeds(getDoc(draftRef));
+      expect(draftReadback.exists()).toBe(true);
+      expect(draftReadback.data()?.lockState).toBe('draft');
+
+      // Advance clock past createdAt so repeated setDoc with createdAt: serverTimestamp() cannot match existing().createdAt
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await assertFails(setDoc(draftRef, buildDraftDoc()));
+
+      // 2. Direct locked flow: owner query -> setDoc(locked) -> getDoc -> duplicate setDoc fails
+      const lockedQuery = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'pre_release_forecasts'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(lockedQuery.docs.some((d) => d.id === `${USER_A_UID}__${INDICATOR_ID}__2099-01__seq_locked`)).toBe(false);
+
+      const lockedId = `${USER_A_UID}__${INDICATOR_ID}__2099-01__seq_locked`;
+      const lockedRef = doc(userADb, 'pre_release_forecasts', lockedId);
+      const buildLockedDoc = () => ({
+        id: lockedId,
+        ownerUid: USER_A_UID,
+        indicatorId: INDICATOR_ID,
+        releaseId: RELEASE_FUTURE_ID,
+        referencePeriod: '2099-01',
+        forecastValue: 215,
+        forecastRangeLow: 200,
+        forecastRangeHigh: 230,
+        economicBias: 'above_consensus',
+        usdDirectionPrediction: 'bullish',
+        usdPairScope: 'DXY',
+        confidenceNote: 'Direct locked lifecycle sequence.',
+        lockState: 'locked',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        lockedAt: serverTimestamp(),
+      });
+
+      await assertSucceeds(setDoc(lockedRef, buildLockedDoc()));
+      const lockedReadback = await assertSucceeds(getDoc(lockedRef));
+      expect(lockedReadback.exists()).toBe(true);
+      expect(lockedReadback.data()?.lockState).toBe('locked');
+
+      await assertFails(setDoc(lockedRef, buildLockedDoc()));
+    });
+
+    it('supports personal_market_snapshots creation with empty owner query, post-write readback, and duplicate rejection', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+
+      const emptySnap = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'personal_market_snapshots'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(emptySnap.empty).toBe(true);
+
+      const snapshotId = `${USER_A_UID}__${RELEASE_ID}__GBPUSD`;
+      const snapshotRef = doc(userADb, 'personal_market_snapshots', snapshotId);
+      const buildSnapshotDoc = (priceAtRelease = 1.2945) => ({
+        id: snapshotId,
+        ownerUid: USER_A_UID,
+        releaseId: RELEASE_ID,
+        indicatorId: INDICATOR_ID,
+        pairSymbol: 'GBPUSD',
+        verificationStatus: 'personal_unverified',
+        sourceName: 'Researcher A Personal Feed',
+        sourceUrl: 'https://example.org/gbpusd-personal-seq',
+        releaseTimestampUtc: Timestamp.fromDate(new Date('2026-11-06T13:30:00Z')),
+        collectedUtc: serverTimestamp(),
+        priceAtRelease,
+        priceAt15m: 1.289,
+        priceAt30m: null,
+        priceAt1h: null,
+        priceAt4h: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await assertSucceeds(setDoc(snapshotRef, buildSnapshotDoc()));
+      const readback = await assertSucceeds(getDoc(snapshotRef));
+      expect(readback.exists()).toBe(true);
+      expect(readback.data()?.pairSymbol).toBe('GBPUSD');
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await assertFails(setDoc(snapshotRef, buildSnapshotDoc(1.3)));
+    });
+
+    it('supports personal_evaluations creation with empty owner query, post-write readback, and duplicate rejection', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const lockedForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-eval-seq`;
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const fixedPast = Timestamp.fromDate(new Date('2026-11-05T12:00:00Z'));
+        await setDoc(doc(ctx.firestore(), 'pre_release_forecasts', lockedForecastId), {
+          id: lockedForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 205,
+          forecastRangeLow: 185,
+          forecastRangeHigh: 225,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Locked before Nov release for evaluation sequence.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+      });
+
+      const emptyEvals = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'personal_evaluations'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(emptyEvals.empty).toBe(true);
+
+      const evalId = `${lockedForecastId}__rev0__15m`;
+      const evalRef = doc(userADb, 'personal_evaluations', evalId);
+      const evalPayload = {
+        id: evalId,
+        ownerUid: USER_A_UID,
+        forecastId: lockedForecastId,
+        releaseId: RELEASE_ID,
+        snapshotSource: 'shared',
+        snapshotId: SHARED_SNAPSHOT_ID,
+        indicatorId: INDICATOR_ID,
+        evaluationHorizon: '15m',
+        economicOutcome: 'correct',
+        usdReactionOutcome: 'correct',
+        economicErrorAmount: 10,
+        usdHorizonChangePct: 0.355,
+        verificationTier: 'personal_unverified',
+        evaluationSource: 'client_browser',
+        evaluatedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      await assertSucceeds(setDoc(evalRef, evalPayload));
+      const readback = await assertSucceeds(getDoc(evalRef));
+      expect(readback.exists()).toBe(true);
+      expect(readback.data()?.economicOutcome).toBe('correct');
+
+      await assertFails(setDoc(evalRef, evalPayload));
+    });
+
+    it('supports personal_accuracy_summaries empty owner query, initial setDoc, populated owner query, allowed update, post-update readback, and immutable field protection', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const summaryId = `personal__${USER_A_UID}__ALL_USD__economic_forecast`;
+      const summaryRef = doc(userADb, 'personal_accuracy_summaries', summaryId);
+
+      // 1. Empty owner query before initial summary creation
+      const emptySummaries = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'personal_accuracy_summaries'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(emptySummaries.empty).toBe(true);
+
+      // 2. Initial setDoc creation + post-write readback
+      await assertSucceeds(
+        setDoc(summaryRef, {
+          id: summaryId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      const initialReadback = await assertSucceeds(getDoc(summaryRef));
+      expect(initialReadback.exists()).toBe(true);
+      expect(initialReadback.data()?.totalEvaluated).toBe(1);
+
+      // 3. Subsequent owner query returns the existing summary
+      const populatedSummaries = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'personal_accuracy_summaries'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(populatedSummaries.docs.map((d) => d.id)).toEqual([summaryId]);
+
+      // 4. Permitted update of the 7 allowed mutable fields + post-update readback
+      await assertSucceeds(
+        updateDoc(summaryRef, {
+          totalEvaluated: 2,
+          correctCount: 1,
+          incorrectCount: 1,
+          inconclusiveCount: 0,
+          accuracyRate: 0.5,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      const updatedReadback = await assertSucceeds(getDoc(summaryRef));
+      expect(updatedReadback.exists()).toBe(true);
+      expect(updatedReadback.data()?.totalEvaluated).toBe(2);
+      expect(updatedReadback.data()?.accuracyRate).toBe(0.5);
+
+      // 5. Repeated setDoc/update attempting to alter immutable scope fields or delete fails
+      await assertFails(
+        setDoc(summaryRef, {
+          id: summaryId,
+          ownerUid: USER_A_UID,
+          indicatorScope: INDICATOR_ID,
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(deleteDoc(summaryRef));
+    });
+
+    it('supports draft deletion verification via ownerUid query while denying cross-user access', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const userBDb = verifiedAuth(USER_B_UID, 'userb@example.com').firestore();
+      const draftId = `${USER_A_UID}__${INDICATOR_ID}__2099-01__delete_seq`;
+      const draftRef = doc(userADb, 'pre_release_forecasts', draftId);
+
+      await assertSucceeds(
+        setDoc(draftRef, {
+          id: draftId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_FUTURE_ID,
+          referencePeriod: '2099-01',
+          forecastValue: 202,
+          forecastRangeLow: 185,
+          forecastRangeHigh: 215,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'neutral',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Draft slated for deletion verification.',
+          lockState: 'draft',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          lockedAt: null,
+        }),
+      );
+
+      // Confirm ownerUid equality query finds the created draft
+      const beforeDeleteQuery = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'pre_release_forecasts'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(beforeDeleteQuery.docs.some((d) => d.id === draftId)).toBe(true);
+
+      // Another user cannot read, query, or delete User A's draft
+      await assertFails(getDoc(doc(userBDb, 'pre_release_forecasts', draftId)));
+      await assertFails(
+        getDocs(
+          query(
+            collection(userBDb, 'pre_release_forecasts'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      await assertFails(deleteDoc(doc(userBDb, 'pre_release_forecasts', draftId)));
+
+      // Owner deletes the draft and confirms removal via the same ownerUid equality query
+      await assertSucceeds(deleteDoc(draftRef));
+
+      const afterDeleteQuery = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'pre_release_forecasts'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(afterDeleteQuery.docs.some((d) => d.id === draftId)).toBe(false);
+      expect(afterDeleteQuery.empty).toBe(true);
+
+      // Cross-user direct access remains denied after deletion
+      await assertFails(getDoc(doc(userBDb, 'pre_release_forecasts', draftId)));
+    });
+
+    it('supports personal_market_snapshots ownerUid query, null-only backfill, cross-user denial, and immutable field protection', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const userBDb = verifiedAuth(USER_B_UID, 'userb@example.com').firestore();
+      const snapshotId = `${USER_A_UID}__${RELEASE_ID}__EURUSD`;
+      const snapshotRef = doc(userADb, 'personal_market_snapshots', snapshotId);
+
+      await assertSucceeds(
+        setDoc(snapshotRef, {
+          id: snapshotId,
+          ownerUid: USER_A_UID,
+          releaseId: RELEASE_ID,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'EURUSD',
+          verificationStatus: 'personal_unverified',
+          sourceName: 'Researcher A Personal Feed',
+          sourceUrl: 'https://example.org/eurusd-backfill-seq',
+          releaseTimestampUtc: Timestamp.fromDate(new Date('2026-11-06T13:30:00Z')),
+          collectedUtc: serverTimestamp(),
+          priceAtRelease: 1.081,
+          priceAt15m: null,
+          priceAt30m: null,
+          priceAt1h: null,
+          priceAt4h: null,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // Confirm ownerUid equality query finds the snapshot
+      const ownerQuery = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'personal_market_snapshots'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(ownerQuery.docs.some((d) => d.id === snapshotId)).toBe(true);
+
+      // Owner can backfill null horizon price fields
+      await assertSucceeds(
+        updateDoc(snapshotRef, {
+          priceAt15m: 1.0825,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      const readback = await assertSucceeds(getDoc(snapshotRef));
+      expect(readback.exists()).toBe(true);
+      expect(readback.data()?.priceAtRelease).toBe(1.081);
+      expect(readback.data()?.priceAt15m).toBe(1.0825);
+
+      // Unauthorized user cannot read, query, or backfill User A's personal snapshot
+      await assertFails(getDoc(doc(userBDb, 'personal_market_snapshots', snapshotId)));
+      await assertFails(
+        getDocs(
+          query(
+            collection(userBDb, 'personal_market_snapshots'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      await assertFails(
+        updateDoc(doc(userBDb, 'personal_market_snapshots', snapshotId), {
+          priceAt30m: 1.083,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // Immutable prices, prohibited zero values, immutable metadata, and delete remain blocked
+      await assertFails(
+        updateDoc(snapshotRef, {
+          priceAtRelease: 1.09,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(snapshotRef, {
+          priceAt15m: null,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(snapshotRef, {
+          priceAt30m: 0,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(snapshotRef, {
+          pairSymbol: 'USDJPY',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(snapshotRef, {
+          verificationStatus: 'admin_verified',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(deleteDoc(snapshotRef));
+    });
+
+    it('supports research_evidence forecast linking after ownerUid forecast query while enforcing cross-user isolation', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const userBDb = verifiedAuth(USER_B_UID, 'userb@example.com').firestore();
+      const forecastId = `${USER_A_UID}__${INDICATOR_ID}__2099-01__ev_link`;
+      const evidenceId = `${USER_A_UID}__ev_linked_001`;
+
+      await assertSucceeds(
+        setDoc(doc(userADb, 'pre_release_forecasts', forecastId), {
+          id: forecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_FUTURE_ID,
+          referencePeriod: '2099-01',
+          forecastValue: 208,
+          forecastRangeLow: 192,
+          forecastRangeHigh: 224,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Pre-release payroll thesis.',
+          lockState: 'draft',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          lockedAt: null,
+        }),
+      );
+
+      // Confirm ownerUid equality query finds the owned forecast before linking evidence
+      const forecastQuery = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'pre_release_forecasts'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(forecastQuery.docs.some((d) => d.id === forecastId)).toBe(true);
+
+      // Create research_evidence linked to that forecast
+      const evidenceRef = doc(userADb, 'research_evidence', evidenceId);
+      await assertSucceeds(
+        setDoc(evidenceRef, {
+          id: evidenceId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_FUTURE_ID,
+          forecastId,
+          title: 'Regional Manufacturing Employment Subindex',
+          sourceName: 'Federal Reserve Bank',
+          sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+          sourcePublishedUtc: null,
+          collectedUtc: serverTimestamp(),
+          excerpt: 'Hiring diffusion subindex ticked higher ahead of Friday payrolls.',
+          createdAt: serverTimestamp(),
+        }),
+      );
+
+      // Owner can read back the linked evidence directly and via ownerUid query
+      const readback = await assertSucceeds(getDoc(evidenceRef));
+      expect(readback.exists()).toBe(true);
+      expect(readback.data()?.forecastId).toBe(forecastId);
+      expect(readback.data()?.ownerUid).toBe(USER_A_UID);
+
+      const ownerEvidenceQuery = await assertSucceeds(
+        getDocs(
+          query(
+            collection(userADb, 'research_evidence'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      expect(ownerEvidenceQuery.docs.some((d) => d.id === evidenceId)).toBe(true);
+
+      // Cross-user read, query, update, and delete remain denied
+      await assertFails(getDoc(doc(userBDb, 'research_evidence', evidenceId)));
+      await assertFails(
+        getDocs(
+          query(
+            collection(userBDb, 'research_evidence'),
+            where('ownerUid', '==', USER_A_UID),
+          ),
+        ),
+      );
+      await assertFails(
+        updateDoc(doc(userBDb, 'research_evidence', evidenceId), {
+          excerpt: 'Cross-user overwrite attempt.',
+        }),
+      );
+      await assertFails(deleteDoc(doc(userBDb, 'research_evidence', evidenceId)));
+    });
+  });
 });
+

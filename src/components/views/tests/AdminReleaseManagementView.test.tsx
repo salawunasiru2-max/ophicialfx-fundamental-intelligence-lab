@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Timestamp } from 'firebase/firestore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,6 +57,19 @@ const hoisted = vi.hoisted(() => {
     mockPublishInitialRelease: vi.fn(),
     mockMarkReleaseMissing: vi.fn(),
     mockRecordOfficialRevision: vi.fn(),
+    mockFetchSharedMarketSnapshots: vi.fn(),
+    mockCreateSharedMarketSnapshot: vi.fn(),
+    mockBackfillSharedMarketSnapshot: vi.fn(),
+    mockFetchLockedForecastsForAdminEvaluation: vi.fn(),
+    mockFetchVerifiedOutcomes: vi.fn(),
+    mockEvaluateAndPersistVerifiedOutcome: vi.fn(),
+    mockFetchVerifiedAccuracySummaries: vi.fn(),
+    mockRecomputeVerifiedAccuracySummaries: vi.fn(),
+    mockFetchVerifiedBlsSeriesViaBrowserGet: vi.fn(),
+    mockGetBlsConnectorStatus: vi.fn(),
+    mockFetchBlsInflationIndicator: vi.fn(),
+    mockFetchBeaIndicatorSnapshot: vi.fn(),
+    mockFetchNyFedEffrLast: vi.fn(),
   };
 });
 
@@ -82,6 +95,75 @@ vi.mock('../../../services/adminReleaseWriterService', () => ({
   markReleaseMissing: hoisted.mockMarkReleaseMissing,
   recordOfficialRevision: hoisted.mockRecordOfficialRevision,
 }));
+
+vi.mock('../../../services/marketSnapshotService', () => ({
+  fetchSharedMarketSnapshots: hoisted.mockFetchSharedMarketSnapshots,
+  createSharedMarketSnapshot: hoisted.mockCreateSharedMarketSnapshot,
+  backfillSharedMarketSnapshot: hoisted.mockBackfillSharedMarketSnapshot,
+}));
+
+vi.mock('../../../services/forecastEvaluationService', () => ({
+  fetchLockedForecastsForAdminEvaluation:
+    hoisted.mockFetchLockedForecastsForAdminEvaluation,
+  fetchVerifiedOutcomes: hoisted.mockFetchVerifiedOutcomes,
+  evaluateAndPersistVerifiedOutcome:
+    hoisted.mockEvaluateAndPersistVerifiedOutcome,
+  fetchVerifiedAccuracySummaries: hoisted.mockFetchVerifiedAccuracySummaries,
+  recomputeVerifiedAccuracySummaries:
+    hoisted.mockRecomputeVerifiedAccuracySummaries,
+}));
+
+vi.mock('../../../services/blsDataConnectorService', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../../../services/blsDataConnectorService')
+    >();
+  return {
+    ...actual,
+    fetchVerifiedBlsSeriesViaBrowserGet:
+      hoisted.mockFetchVerifiedBlsSeriesViaBrowserGet,
+    getBlsConnectorStatus: hoisted.mockGetBlsConnectorStatus,
+  };
+});
+
+vi.mock(
+  '../../../services/blsInflationConnectorService',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('../../../services/blsInflationConnectorService')
+      >();
+    return {
+      ...actual,
+      fetchBlsInflationIndicator: hoisted.mockFetchBlsInflationIndicator,
+    };
+  },
+);
+
+vi.mock(
+  '../../../services/beaSnapshotConnectorService',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('../../../services/beaSnapshotConnectorService')
+      >();
+    return {
+      ...actual,
+      fetchBeaIndicatorSnapshot: hoisted.mockFetchBeaIndicatorSnapshot,
+    };
+  },
+);
+
+vi.mock('../../../services/nyFedRatesConnectorService', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../../../services/nyFedRatesConnectorService')
+    >();
+  return {
+    ...actual,
+    fetchNyFedEffrLast: hoisted.mockFetchNyFedEffrLast,
+  };
+});
 
 function makeTimestamp(iso: string): Timestamp {
   const ms = Date.parse(iso);
@@ -192,6 +274,35 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
     hoisted.mockPublishInitialRelease.mockReset();
     hoisted.mockMarkReleaseMissing.mockReset();
     hoisted.mockRecordOfficialRevision.mockReset();
+    hoisted.mockFetchSharedMarketSnapshots.mockReset();
+    hoisted.mockCreateSharedMarketSnapshot.mockReset();
+    hoisted.mockBackfillSharedMarketSnapshot.mockReset();
+    hoisted.mockFetchLockedForecastsForAdminEvaluation.mockReset();
+    hoisted.mockFetchVerifiedOutcomes.mockReset();
+    hoisted.mockEvaluateAndPersistVerifiedOutcome.mockReset();
+    hoisted.mockFetchVerifiedAccuracySummaries.mockReset();
+    hoisted.mockRecomputeVerifiedAccuracySummaries.mockReset();
+    hoisted.mockFetchVerifiedBlsSeriesViaBrowserGet.mockReset();
+    hoisted.mockGetBlsConnectorStatus.mockReset();
+    hoisted.mockFetchBlsInflationIndicator.mockReset();
+    hoisted.mockFetchBeaIndicatorSnapshot.mockReset();
+    hoisted.mockFetchNyFedEffrLast.mockReset();
+
+    hoisted.mockGetBlsConnectorStatus.mockReturnValue({
+      endpoint: 'https://api.bls.gov/publicAPI/v1/timeseries/data/',
+      apiVersion: 'v1-unregistered',
+      verifiedSeriesCount: 12,
+      queriesUsedToday: 2,
+      dailyQueryLimit: 25,
+      queriesRemainingToday: 23,
+      quotaDayKey: '2026-11-12',
+      requestsInCurrent10sWindow: 0,
+      maxRequestsPer10Seconds: 50,
+      inFlightCount: 0,
+      lastSuccessfulFetchAt: null,
+      lastSuccessfulSeriesIds: [],
+      lastError: null,
+    });
 
     hoisted.mockFetchEconomicReleasesReadOnly.mockResolvedValue({
       status: 'ready',
@@ -204,6 +315,30 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
       status: 'empty',
       data: [],
       source: 'firestore',
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchSharedMarketSnapshots.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchLockedForecastsForAdminEvaluation.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchVerifiedOutcomes.mockResolvedValue({
+      status: 'empty',
+      data: [],
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchVerifiedAccuracySummaries.mockResolvedValue({
+      status: 'empty',
+      data: [],
       fetchedAtIso: '2026-11-01T12:00:00.000Z',
     });
   });
@@ -769,5 +904,1246 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
         writable: true,
       });
     }
+  });
+
+  it('9. Stage E2: Admin creates shared market snapshot, rejects zero prices, and performs null-only horizon backfill', async () => {
+    const user = userEvent.setup();
+
+    const initialSharedSnap = {
+      id: 'shared__usd-nfp__2026-09__DXY',
+      ownerUid: null,
+      releaseId: 'usd-nfp__2026-09',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'DXY',
+      verificationStatus: 'admin_verified' as const,
+      sourceName: 'ICE Futures',
+      sourceUrl: 'https://www.theice.com/products/194/US-Dollar-Index-Futures',
+      releaseTimestampUtc: makeTimestamp('2026-10-02T12:30:00Z'),
+      collectedUtc: makeTimestamp('2026-10-02T12:46:00Z'),
+      priceAtRelease: 103.5,
+      priceAt15m: 103.9,
+      priceAt30m: null,
+      priceAt1h: null,
+      priceAt4h: null,
+      createdAt: makeTimestamp('2026-10-02T12:46:00Z'),
+      updatedAt: makeTimestamp('2026-10-02T12:46:00Z'),
+    };
+
+    hoisted.mockFetchSharedMarketSnapshots.mockResolvedValue({
+      status: 'ready',
+      data: [initialSharedSnap],
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', {
+      name: /Release usd-nfp__2026-09/i,
+    });
+
+    await user.click(
+      screen.getByRole('tab', { name: /Shared Market Snapshots/i }),
+    );
+
+    expect(
+      screen.getByText(/Shared Market Snapshots \(Admin Verified\)/i),
+    ).toBeInTheDocument();
+
+    // Zero price is rejected in create validation preview
+    await user.type(screen.getByLabelText(/Market Data Source Name/i), 'ICE Futures');
+    await user.type(
+      screen.getByLabelText(/Source HTTPS URL/i),
+      'https://www.theice.com/dxy',
+    );
+    const t0Input = screen.getByLabelText(/Release \(T0\)/i);
+    await user.type(t0Input, '0');
+    expect(
+      screen.getByText(/must be strictly greater than 0/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Review Shared Snapshot/i }),
+    ).toBeDisabled();
+
+    // Fix positive price and create shared snapshot
+    await user.clear(t0Input);
+    await user.type(t0Input, '104.25');
+
+    hoisted.mockCreateSharedMarketSnapshot.mockResolvedValueOnce({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      collection: 'shared_market_snapshots',
+      snapshotId: 'shared__usd-ppi-core__2026-09__DXY',
+      docPath: 'shared_market_snapshots/shared__usd-ppi-core__2026-09__DXY',
+      authorizedByUid: 'admin-uid-1',
+      document: initialSharedSnap,
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /Review Shared Snapshot/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Save Snapshot/i }),
+    );
+
+    expect(hoisted.mockCreateSharedMarketSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pairSymbol: 'DXY',
+        sourceName: 'ICE Futures',
+        priceAtRelease: 104.25,
+        confirmWrite: true,
+      }),
+    );
+
+    // Null-only backfill keeps existing non-null prices immutable
+    const existingSnapCard = screen.getByRole('article', {
+      name: /Snapshot shared__usd-nfp__2026-09__DXY/i,
+    });
+    await user.click(
+      within(existingSnapCard).getByRole('button', {
+        name: /Backfill Null Slots/i,
+      }),
+    );
+
+    expect(
+      within(existingSnapCard).getByText(/Release \(T0\) \(Immutable\)/i),
+    ).toBeInTheDocument();
+    expect(
+      within(existingSnapCard).getByText(/\+15m Horizon \(Immutable\)/i),
+    ).toBeInTheDocument();
+
+    const backfill30m = within(existingSnapCard).getByLabelText(
+      /\+30m Horizon \(Currently null\)/i,
+    );
+    await user.type(backfill30m, '104.1');
+
+    hoisted.mockBackfillSharedMarketSnapshot.mockResolvedValueOnce({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      collection: 'shared_market_snapshots',
+      snapshotId: 'shared__usd-nfp__2026-09__DXY',
+      docPath: 'shared_market_snapshots/shared__usd-nfp__2026-09__DXY',
+      authorizedByUid: 'admin-uid-1',
+      document: { ...initialSharedSnap, priceAt30m: 104.1 },
+    });
+
+    await user.click(
+      within(existingSnapCard).getByRole('button', { name: /Review Backfill/i }),
+    );
+    await user.click(
+      within(existingSnapCard).getByRole('button', {
+        name: /Confirm Backfill/i,
+      }),
+    );
+
+    expect(hoisted.mockBackfillSharedMarketSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        snapshotId: 'shared__usd-nfp__2026-09__DXY',
+        priceAt30m: 104.1,
+        confirmWrite: true,
+      }),
+    );
+  });
+
+  it('10. Stage E2: Admin evaluates verified outcome (range-only downgrade preview) and surfaces partial accuracy recompute failure', async () => {
+    const user = userEvent.setup();
+
+    hoisted.mockFetchLockedForecastsForAdminEvaluation.mockResolvedValue({
+      status: 'ready',
+      data: [
+        {
+          id: 'researcher-9__usd-nfp__2026-09',
+          ownerUid: 'researcher-9',
+          indicatorId: 'usd-nfp',
+          releaseId: 'usd-nfp__2026-09',
+          referencePeriod: '2026-09',
+          forecastValue: null,
+          forecastRangeLow: 190,
+          forecastRangeHigh: 230,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Range only.',
+          lockState: 'locked',
+          createdAt: makeTimestamp('2026-10-01T10:00:00Z'),
+          updatedAt: makeTimestamp('2026-10-01T11:00:00Z'),
+          lockedAt: makeTimestamp('2026-10-01T11:00:00Z'),
+        },
+      ],
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchVerifiedAccuracySummaries.mockResolvedValue({
+      status: 'ready',
+      data: [
+        {
+          id: 'verified__shared__ALL_USD__usd_reaction__15m',
+          ownerUid: null,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'usd_reaction',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 4,
+          correctCount: 0,
+          incorrectCount: 4,
+          inconclusiveCount: 0,
+          accuracyRate: 0,
+          lastComputedUtc: makeTimestamp('2026-11-01T12:00:00Z'),
+          updatedAt: makeTimestamp('2026-11-01T12:00:00Z'),
+        },
+      ],
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', {
+      name: /Release usd-nfp__2026-09/i,
+    });
+
+    await user.click(
+      screen.getByRole('tab', { name: /Verified Outcomes & Accuracy/i }),
+    );
+
+    // Range-only downgrade preview appears cleanly
+    expect(
+      screen.getByText(/Range-only forecast \(forecastValue === null\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/0%/)).toBeInTheDocument();
+
+    hoisted.mockEvaluateAndPersistVerifiedOutcome.mockResolvedValueOnce({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      collection: 'verified_outcomes',
+      evaluationId: 'researcher-9__usd-nfp__2026-09__rev0__15m',
+      docPath: 'verified_outcomes/researcher-9__usd-nfp__2026-09__rev0__15m',
+      authorizedByUid: 'admin-uid-1',
+      revisionNumber: 0,
+      overallStatus: 'inconclusive',
+      economicScoringDowngradedToInconclusive: true,
+      economicDowngradeReason: 'Range-only forecast',
+      document: {
+        id: 'researcher-9__usd-nfp__2026-09__rev0__15m',
+        ownerUid: 'researcher-9',
+        forecastId: 'researcher-9__usd-nfp__2026-09',
+        releaseId: 'usd-nfp__2026-09',
+        snapshotSource: 'shared',
+        snapshotId: null,
+        indicatorId: 'usd-nfp',
+        evaluationHorizon: '15m',
+        economicOutcome: 'inconclusive',
+        usdReactionOutcome: 'inconclusive',
+        economicErrorAmount: null,
+        usdHorizonChangePct: null,
+        verificationTier: 'admin_verified',
+        evaluationSource: 'admin_audit',
+        evaluatedAt: makeTimestamp('2026-11-01T12:05:00Z'),
+        createdAt: makeTimestamp('2026-11-01T12:05:00Z'),
+        updatedAt: makeTimestamp('2026-11-01T12:05:00Z'),
+      },
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /Review Verified Outcome/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Persist Evaluation/i }),
+    );
+
+    expect(hoisted.mockEvaluateAndPersistVerifiedOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        forecastId: 'researcher-9__usd-nfp__2026-09',
+        releaseId: 'usd-nfp__2026-09',
+        horizon: '15m',
+        snapshotSource: 'shared',
+        confirmWrite: true,
+      }),
+    );
+
+    // Partial failure in recomputeVerifiedAccuracySummaries must surface failed summary IDs
+    hoisted.mockRecomputeVerifiedAccuracySummaries.mockResolvedValueOnce({
+      ok: false,
+      committed: false,
+      partialSuccess: true,
+      reason: 'partial_failure',
+      message: '1 summary failed verification.',
+      collection: 'verified_accuracy_summaries',
+      sourceEvaluationCount: 1,
+      committedCount: 1,
+      failedCount: 1,
+      succeededSummaries: [],
+      failedSummaries: [
+        {
+          summaryId: 'verified__shared__usd-nfp__economic_forecast',
+          docPath:
+            'verified_accuracy_summaries/verified__shared__usd-nfp__economic_forecast',
+          committed: false,
+          reason: 'permission_denied',
+          message: 'Rule check rejected stale timestamp.',
+        },
+      ],
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /Recompute Verified Accuracy/i }),
+    );
+    await user.click(
+      screen.getByRole('button', {
+        name: /Confirm Recompute Verified Summaries/i,
+      }),
+    );
+
+    const partialAlert = await screen.findByText(
+      /Partial accuracy summary update: 1 succeeded, 1 failed/i,
+    );
+    expect(partialAlert).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /verified__shared__usd-nfp__economic_forecast: Rule check rejected stale timestamp\./i,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('11. Stage E3: ignores stale Stage E Admin write completions after UID transition without stranding submit lock for the next Admin session', async () => {
+    const user = userEvent.setup();
+    const firstEvalDeferred = createDeferred<{
+      ok: true;
+      committed: true;
+      verifiedByServerRead: true;
+      collection: 'verified_outcomes';
+      evaluationId: string;
+      docPath: string;
+      authorizedByUid: string;
+      revisionNumber: number;
+      overallStatus: 'inconclusive';
+      economicScoringDowngradedToInconclusive: boolean;
+      economicDowngradeReason: null;
+      document: Record<string, unknown>;
+    }>();
+
+    hoisted.mockFetchLockedForecastsForAdminEvaluation.mockResolvedValue({
+      status: 'ready',
+      data: [
+        {
+          id: 'researcher-9__usd-nfp__2026-09',
+          ownerUid: 'researcher-9',
+          indicatorId: 'usd-nfp',
+          releaseId: 'usd-nfp__2026-09',
+          referencePeriod: '2026-09',
+          forecastValue: 210,
+          forecastRangeLow: 200,
+          forecastRangeHigh: 220,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Lock note',
+          lockState: 'locked',
+          createdAt: makeTimestamp('2026-10-01T10:00:00Z'),
+          updatedAt: makeTimestamp('2026-10-01T11:00:00Z'),
+          lockedAt: makeTimestamp('2026-10-01T11:00:00Z'),
+        },
+      ],
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    hoisted.mockEvaluateAndPersistVerifiedOutcome
+      .mockReturnValueOnce(firstEvalDeferred.promise)
+      .mockResolvedValueOnce({
+        ok: true,
+        committed: true,
+        verifiedByServerRead: true,
+        collection: 'verified_outcomes',
+        evaluationId: 'researcher-9__usd-nfp__2026-09__rev0__15m',
+        docPath: 'verified_outcomes/researcher-9__usd-nfp__2026-09__rev0__15m',
+        authorizedByUid: 'admin-uid-2',
+        revisionNumber: 0,
+        overallStatus: 'inconclusive',
+        economicScoringDowngradedToInconclusive: false,
+        economicDowngradeReason: null,
+        document: {
+          id: 'researcher-9__usd-nfp__2026-09__rev0__15m',
+          ownerUid: 'researcher-9',
+          forecastId: 'researcher-9__usd-nfp__2026-09',
+          releaseId: 'usd-nfp__2026-09',
+          snapshotSource: 'shared',
+          snapshotId: null,
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '15m',
+          economicOutcome: 'correct',
+          usdReactionOutcome: 'inconclusive',
+          economicErrorAmount: 0,
+          usdHorizonChangePct: null,
+          verificationTier: 'admin_verified',
+          evaluationSource: 'admin_audit',
+          evaluatedAt: makeTimestamp('2026-11-01T12:05:00Z'),
+          createdAt: makeTimestamp('2026-11-01T12:05:00Z'),
+          updatedAt: makeTimestamp('2026-11-01T12:05:00Z'),
+        },
+      });
+
+    const { rerender } = render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', {
+      name: /Release usd-nfp__2026-09/i,
+    });
+
+    await user.click(
+      screen.getByRole('tab', { name: /Verified Outcomes & Accuracy/i }),
+    );
+
+    // Start mutation under admin-uid-1
+    await user.click(
+      screen.getByRole('button', { name: /Review Verified Outcome/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Persist Evaluation/i }),
+    );
+    expect(hoisted.mockEvaluateAndPersistVerifiedOutcome).toHaveBeenCalledTimes(1);
+
+    // Switch authenticated Admin UID to admin-uid-2 while first write is in flight
+    Object.assign(hoisted.authState, {
+      ...hoisted.defaultAuth,
+      user: {
+        uid: 'admin-uid-2',
+        email: 'admin2@example.com',
+        displayName: 'Backup Admin',
+      },
+    });
+    rerender(<AdminReleaseManagementView />);
+    await screen.findByRole('button', { name: /Review Verified Outcome/i });
+
+    const fetchCallsBeforeStaleResolve =
+      hoisted.mockFetchVerifiedOutcomes.mock.calls.length;
+
+    // Resolving admin-uid-1's deferred promise must be ignored cleanly (no reload, no stale banner)
+    firstEvalDeferred.resolve({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      collection: 'verified_outcomes',
+      evaluationId: 'researcher-9__usd-nfp__2026-09__rev0__15m',
+      docPath: 'verified_outcomes/researcher-9__usd-nfp__2026-09__rev0__15m',
+      authorizedByUid: 'admin-uid-1',
+      revisionNumber: 0,
+      overallStatus: 'inconclusive',
+      economicScoringDowngradedToInconclusive: false,
+      economicDowngradeReason: null,
+      document: {},
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hoisted.mockFetchVerifiedOutcomes.mock.calls.length).toBe(
+      fetchCallsBeforeStaleResolve,
+    );
+    expect(
+      screen.queryByText(/Persisted create-only evaluation/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Admin session changed while evaluation was in progress/i),
+    ).not.toBeInTheDocument();
+
+    // admin-uid-2 is NOT locked out and can immediately trigger a fresh evaluation
+    await waitFor(() => {
+      const btn = screen.getByRole('button', {
+        name: /Review Verified Outcome/i,
+      });
+      expect(btn).not.toBeDisabled();
+    });
+    const reviewBtn = screen.getByRole('button', {
+      name: /Review Verified Outcome/i,
+    });
+    await user.click(reviewBtn);
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Persist Evaluation/i }),
+    );
+
+    expect(hoisted.mockEvaluateAndPersistVerifiedOutcome).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      /Persisted create-only evaluation researcher-9__usd-nfp__2026-09__rev0__15m/i,
+    );
+  });
+
+  it('12. Stage 2 Prefill: never auto-fetches, classifies manual_required + FOMC T+1 check cleanly, and leaves draft empty', async () => {
+    const user = userEvent.setup();
+    const releases: EconomicReleaseDoc[] = [
+      ...makeSampleReleases(),
+      {
+        id: 'usd-retail__2026-10',
+        indicatorId: 'usd-retail',
+        indicatorCode: 'RETAIL-SALES',
+        referencePeriod: '2026-10',
+        scheduledReleaseUtc: makeTimestamp('2026-11-15T13:30:00Z'),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'MoM % Change',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: makeTimestamp('2026-10-01T12:00:00Z'),
+        updatedAt: makeTimestamp('2026-10-01T12:00:00Z'),
+      },
+      {
+        id: 'usd-fomc__2026-10-29',
+        indicatorId: 'usd-fomc',
+        indicatorCode: 'FOMC-RATE',
+        referencePeriod: '2026-10-29',
+        scheduledReleaseUtc: makeTimestamp('2026-10-29T18:00:00Z'),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'Percent (%) Upper Bound',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: makeTimestamp('2026-10-01T12:00:00Z'),
+        updatedAt: makeTimestamp('2026-10-01T12:00:00Z'),
+      },
+    ];
+
+    hoisted.mockFetchEconomicReleasesReadOnly.mockResolvedValue({
+      status: 'ready',
+      data: releases,
+      source: 'firestore',
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    hoisted.mockFetchNyFedEffrLast.mockResolvedValue({
+      ok: true,
+      endpointKind: 'last',
+      requestUrl: 'https://markets.newyorkfed.org/api/rates/unsecured/effr/last/5.json',
+      httpStatus: 200,
+      retrievedAt: '2026-10-31T13:15:00.000Z',
+      cachedAt: '2026-10-31T13:15:00.000Z',
+      expiresAt: '2026-10-31T13:30:00.000Z',
+      fromCache: false,
+      sourceAgency: 'Federal Reserve Bank of New York',
+      sourceUrl: 'https://www.newyorkfed.org/markets/reference-rates/effr',
+      termsUrl: 'https://www.newyorkfed.org/privacy/termsofuse',
+      verificationScope: 'daily_post_effective_verification',
+      isImmediateFomcAnnouncementCapture: false,
+      sourceAttribution: 'NY Fed EFFR',
+      timingNotice: 'Daily T+1 post-effective verification (~09:00 ET).',
+      observations: [
+        {
+          observationDate: '2026-10-30',
+          rateType: 'EFFR',
+          sourceAgency: 'Federal Reserve Bank of New York',
+          verificationScope: 'daily_post_effective_verification',
+          isImmediateFomcAnnouncementCapture: false,
+          sourceAttribution: 'NY Fed EFFR',
+          sourceUrl: 'https://www.newyorkfed.org/markets/reference-rates/effr',
+          retrievedAt: '2026-10-31T13:15:00.000Z',
+          percentRate: 4.58,
+          targetRateFrom: 4.5,
+          targetRateTo: 4.75,
+          fomcTargetBounds: {
+            regime: 'target_range',
+            lowerBound: 4.5,
+            upperBound: 4.75,
+            singleTargetRate: null,
+            effectivePolicyScalarValue: 4.75,
+          },
+          methodologyEra: 'post-2016-volume-percentiles',
+          revisionIndicator: '',
+          isRevised: false,
+          volumeInBillions: 98,
+          percentiles: { p1: 4.55, p25: 4.57, p75: 4.59, p99: 4.62 },
+          intradayStats: null,
+          footnoteId: null,
+          rawRecord: {},
+        },
+      ],
+      revisedCount: 0,
+      isEmpty: false,
+      coalesced: false,
+      rawResponse: {},
+    });
+
+    render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', {
+      name: /Release usd-retail__2026-10/i,
+    });
+
+    await user.click(
+      screen.getByRole('tab', { name: /Publish Official Actual/i }),
+    );
+
+    // Never auto-fetches on mount or mode switch
+    expect(hoisted.mockFetchBlsInflationIndicator).not.toHaveBeenCalled();
+    expect(hoisted.mockFetchVerifiedBlsSeriesViaBrowserGet).not.toHaveBeenCalled();
+    expect(hoisted.mockFetchBeaIndicatorSnapshot).not.toHaveBeenCalled();
+    expect(hoisted.mockFetchNyFedEffrLast).not.toHaveBeenCalled();
+
+    // BLS quota counter renders for BLS indicator
+    const prefillRegion = screen.getByRole('region', {
+      name: /Official Release Prefill Assistant/i,
+    });
+    expect(within(prefillRegion).getByText(/BLS Quota: 23\/25 left/i)).toBeInTheDocument();
+
+    // Switch to manual_required retail indicator
+    await user.selectOptions(
+      screen.getByLabelText(/Eligible Unreleased \/ Missing Release/i),
+      'usd-retail__2026-10',
+    );
+    expect(
+      within(prefillRegion).getByText(
+        /Manual Admin Entry Required \(REQUIRES_OFF_BROWSER_FRED_OR_FEDERAL_API\)/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(prefillRegion).queryByRole('button', {
+        name: /Fetch Official Prefill Candidate/i,
+      }),
+    ).not.toBeInTheDocument();
+
+    // Switch to FOMC and run explicit T+1 verification check
+    await user.selectOptions(
+      screen.getByLabelText(/Eligible Unreleased \/ Missing Release/i),
+      'usd-fomc__2026-10-29',
+    );
+    expect(
+      within(prefillRegion).getByText(
+        /IMMEDIATE_FOMC_ANNOUNCEMENT_REQUIRES_MANUAL_ENTRY/i,
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(prefillRegion).getByRole('button', {
+        name: /Check NY Fed EFFR \(T\+1 Verification\)/i,
+      }),
+    );
+
+    expect(hoisted.mockFetchNyFedEffrLast).toHaveBeenCalledTimes(1);
+    expect(
+      await within(prefillRegion).findByText(
+        /NY Fed T\+1 Post-Effective Verification · 2026-10-30/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(prefillRegion).getByText(/FOMC Target Bounds: 4\.5% – 4\.75%/i),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Official Actual Value/i)).toHaveValue('');
+    expect(
+      screen.getByLabelText(/Official Source Publication Timestamp \(UTC\)/i),
+    ).toHaveValue('');
+  });
+
+  it('13. Stage 2 Prefill: matches target referencePeriod, preserves numeric zero and P warnings, leaves sourcePublishedUtc blank, and completes 2-step publish', async () => {
+    const user = userEvent.setup();
+    const releases: EconomicReleaseDoc[] = [
+      {
+        id: 'usd-nfp__2026-10',
+        indicatorId: 'usd-nfp',
+        indicatorCode: 'NFP',
+        referencePeriod: '2026-10',
+        scheduledReleaseUtc: makeTimestamp('2026-11-06T13:30:00Z'),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'Thousands of Jobs (MoM)',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: makeTimestamp('2026-10-01T12:00:00Z'),
+        updatedAt: makeTimestamp('2026-10-01T12:00:00Z'),
+      },
+    ];
+
+    hoisted.mockFetchEconomicReleasesReadOnly.mockResolvedValue({
+      status: 'ready',
+      data: releases,
+      source: 'firestore',
+      fetchedAtIso: '2026-11-06T14:00:00.000Z',
+    });
+
+    // Feed intentionally includes newer 2026-11 (+250) AND target 2026-10 (0 MoM change with P flag)
+    hoisted.mockFetchVerifiedBlsSeriesViaBrowserGet.mockResolvedValue({
+      ok: true,
+      transport: 'browser-get-v1',
+      requestUrl: 'https://api.bls.gov/publicAPI/v1/timeseries/data/CES0000000001',
+      indicatorId: 'usd-nfp',
+      code: 'NFP',
+      officialSeriesId: 'CES0000000001',
+      sourceAgency: 'Bureau of Labor Statistics (BLS)',
+      sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+      sourceAttribution: 'BLS Public Data API v1',
+      retrievedAt: '2026-12-04T13:35:00.000Z',
+      cachedAt: '2026-12-04T13:35:00.000Z',
+      expiresAt: '2026-12-04T14:05:00.000Z',
+      fromCache: false,
+      coalesced: false,
+      threeYearWindowOnly: true,
+      historyLimitNote: '3y',
+      yearsCovered: [2026],
+      blsStatus: 'REQUEST_SUCCEEDED',
+      blsMessages: [],
+      validCount: 3,
+      missingValueCount: 0,
+      isEmpty: false,
+      observations: [
+        {
+          indicatorId: 'usd-nfp',
+          officialSeriesId: 'CES0000000001',
+          sourceAgency: 'Bureau of Labor Statistics (BLS)',
+          observationYear: 2026,
+          observationPeriod: 'M09',
+          rawValue: 159000,
+          unit: 'Thousands of Persons (Level, SA)',
+          sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+          retrievedAt: '2026-12-04T13:35:00.000Z',
+          validationStatus: 'valid',
+          footnotes: [],
+        },
+        {
+          indicatorId: 'usd-nfp',
+          officialSeriesId: 'CES0000000001',
+          sourceAgency: 'Bureau of Labor Statistics (BLS)',
+          observationYear: 2026,
+          observationPeriod: 'M10',
+          rawValue: 159000,
+          unit: 'Thousands of Persons (Level, SA)',
+          sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+          retrievedAt: '2026-12-04T13:35:00.000Z',
+          validationStatus: 'valid',
+          footnotes: [{ code: 'P', text: 'preliminary' }],
+        },
+        {
+          indicatorId: 'usd-nfp',
+          officialSeriesId: 'CES0000000001',
+          sourceAgency: 'Bureau of Labor Statistics (BLS)',
+          observationYear: 2026,
+          observationPeriod: 'M11',
+          rawValue: 159250,
+          unit: 'Thousands of Persons (Level, SA)',
+          sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+          retrievedAt: '2026-12-04T13:35:00.000Z',
+          validationStatus: 'valid',
+          footnotes: [{ code: 'P', text: 'preliminary' }],
+        },
+      ],
+    });
+
+    hoisted.mockPublishInitialRelease.mockResolvedValue({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      releaseId: 'usd-nfp__2026-10',
+      docPath: 'economic_releases/usd-nfp__2026-10',
+      authorizedByUid: 'admin-uid-1',
+      document: {
+        ...releases[0],
+        actualValue: 0,
+        releaseStatus: 'released',
+      },
+    });
+
+    render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', { name: /Release usd-nfp__2026-10/i });
+
+    await user.click(
+      screen.getByRole('tab', { name: /Publish Official Actual/i }),
+    );
+
+    const prefillRegion = screen.getByRole('region', {
+      name: /Official Release Prefill Assistant/i,
+    });
+
+    await user.click(
+      within(prefillRegion).getByRole('button', {
+        name: /Fetch Official Prefill Candidate/i,
+      }),
+    );
+
+    expect(
+      await within(prefillRegion).findByText(/CANDIDATE · usd-nfp__2026-10/i),
+    ).toBeInTheDocument();
+    expect(within(prefillRegion).getByText('Preliminary (P)')).toBeInTheDocument();
+    expect(
+      within(prefillRegion).getByText(
+        /BLS marks 2026-10 NFP as Preliminary \(P\)/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(prefillRegion).getByText(/0 \(Thousands of Jobs \(MoM\)\)/i),
+    ).toBeInTheDocument();
+
+    // Must not auto-publish or auto-mark missing
+    expect(hoisted.mockPublishInitialRelease).not.toHaveBeenCalled();
+    expect(hoisted.mockMarkReleaseMissing).not.toHaveBeenCalled();
+
+    await user.click(
+      within(prefillRegion).getByRole('button', {
+        name: /Apply Value & Source URL to Draft/i,
+      }),
+    );
+
+    expect(screen.getByLabelText(/Official Actual Value/i)).toHaveValue('0');
+    expect(screen.getByLabelText(/Official Source URL/i)).toHaveValue(
+      'https://www.bls.gov/news.release/empsit.nr0.htm',
+    );
+    // CRITICAL: retrievedAt must never be populated into Official Source Publication Timestamp
+    const utcInput = screen.getByLabelText(
+      /Official Source Publication Timestamp \(UTC\)/i,
+    );
+    expect(utcInput).toHaveValue('');
+    expect(
+      screen.getByRole('button', { name: /Review Official Publication/i }),
+    ).toBeDisabled();
+
+    // Admin manually verifies and enters official publication UTC, then confirms 2-step publish
+    await user.type(utcInput, '2026-11-06T13:30:00Z');
+    await user.click(
+      screen.getByRole('button', { name: /Review Official Publication/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Publish Official Actual/i }),
+    );
+
+    expect(hoisted.mockPublishInitialRelease).toHaveBeenCalledTimes(1);
+    expect(hoisted.mockPublishInitialRelease).toHaveBeenCalledWith({
+      indicatorId: 'usd-nfp',
+      referencePeriod: '2026-10',
+      actualValue: 0,
+      sourcePublishedUtcMs: Date.parse('2026-11-06T13:30:00Z'),
+      sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+      confirmWrite: true,
+    });
+  });
+
+  it('14. Stage 2 Prefill: rejects unavailable/X values without filling zero, surfaces BEA stale & line-drift warnings, allows manual override, and discards stale in-flight fetches', async () => {
+    const user = userEvent.setup();
+    const releases: EconomicReleaseDoc[] = [
+      ...makeSampleReleases(),
+      {
+        id: 'usd-pce-core__2026-09',
+        indicatorId: 'usd-pce-core',
+        indicatorCode: 'PCE-CORE',
+        referencePeriod: '2026-09',
+        scheduledReleaseUtc: makeTimestamp('2026-10-30T12:30:00Z'),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'MoM % Change (SA)',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: makeTimestamp('2026-10-01T12:00:00Z'),
+        updatedAt: makeTimestamp('2026-10-01T12:00:00Z'),
+      },
+    ];
+
+    hoisted.mockFetchEconomicReleasesReadOnly.mockResolvedValue({
+      status: 'ready',
+      data: releases,
+      source: 'firestore',
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    // Deferred CPI inflation response for stale in-flight race check
+    const staleCpiDeferred = createDeferred<unknown>();
+    hoisted.mockFetchBlsInflationIndicator
+      .mockReturnValueOnce(staleCpiDeferred.promise)
+      .mockResolvedValueOnce({
+        ok: true,
+        indicatorId: 'usd-cpi-headline',
+        code: 'CPI-HEADLINE',
+        indicatorName: 'Consumer Price Index — Headline (CPI-U All Items)',
+        category: 'CPI',
+        officialSeriesId: 'CUSR0000SA0',
+        sourceAgency: 'Bureau of Labor Statistics (BLS)',
+        sourceUrl: 'https://www.bls.gov/news.release/cpi.nr0.htm',
+        requestUrl: 'https://api.bls.gov/publicAPI/v1/timeseries/data/CUSR0000SA0',
+        sourceAttribution: 'BLS',
+        historyLimitNote: '3y',
+        threeYearWindowOnly: true,
+        seasonalAdjustment: 'SA',
+        seasonalAdjustmentNote: 'SA index series',
+        basePeriodLabel: '1982-84 = 100',
+        rawUnit: 'Index (1982-84 = 100, SA)',
+        derivedMomUnit: 'Derived Month-over-Month % Change (SA)',
+        derivedYoyUnit: 'Derived 12-Month % Change (from SA Index)',
+        preliminaryRevisionWindowMonths: 0,
+        retrievedAt: '2026-11-12T13:35:00.000Z',
+        cachedAt: '2026-11-12T13:35:00.000Z',
+        expiresAt: '2026-11-12T14:05:00.000Z',
+        fromCache: false,
+        coalesced: false,
+        yearsCovered: [2026],
+        blsStatus: 'REQUEST_SUCCEEDED',
+        blsMessages: [],
+        observationCount: 1,
+        validCount: 0,
+        missingValueCount: 1,
+        isEmpty: false,
+        preliminaryPeriods: [],
+        unavailablePeriods: ['2026M10'],
+        earliestObservation: null,
+        latestObservation: null,
+        latestValidObservation: null,
+        previousMonthObservation: null,
+        priorYearMonthObservation: null,
+        observations: [
+          {
+            indicatorId: 'usd-cpi-headline',
+            officialSeriesId: 'CUSR0000SA0',
+            period: '2026M10',
+            isoMonth: '2026-10',
+            observationYear: 2026,
+            observationMonth: 10,
+            observationPeriod: 'M10',
+            monthIndex: 2026 * 12 + 9,
+            seasonalAdjustment: 'SA',
+            basePeriodLabel: '1982-84 = 100',
+            rawUnit: 'Index (1982-84 = 100, SA)',
+            derivedMomUnit: 'Derived Month-over-Month % Change (SA)',
+            derivedYoyUnit: 'Derived 12-Month % Change (from SA Index)',
+            indexValue: null,
+            validationStatus: 'missing_value',
+            momPct: null,
+            momStatus: 'missing_current',
+            momBasePeriod: null,
+            momBaseValue: null,
+            yoyPct: null,
+            yoyStatus: 'missing_current',
+            yoyBasePeriod: null,
+            yoyBaseValue: null,
+            isPreliminary: false,
+            isUnavailable: true,
+            footnoteCodes: ['X'],
+            footnotes: [{ code: 'X', text: 'unavailable' }],
+          },
+        ],
+        rawObservations: [],
+        quotaStatus: hoisted.mockGetBlsConnectorStatus(),
+      });
+
+    hoisted.mockFetchBeaIndicatorSnapshot.mockResolvedValue({
+      ok: true,
+      indicatorId: 'usd-pce-core',
+      registryCode: 'PCE-CORE',
+      snapshotIndicatorCode: 'PCE_CORE',
+      schemaVersion: '1.0',
+      requestUrl:
+        'https://salawunasiru2-max.github.io/ophicialfx-bea-snapshots/bea/latest/pce-core.json',
+      httpStatus: 200,
+      sourceAgency: 'Bureau of Economic Analysis (BEA)',
+      sourceFile: 'NipaDataM.txt',
+      officialReleaseUrl:
+        'https://www.bea.gov/data/income-saving/personal-income',
+      generatedAtUtc: '2026-10-01T00:00:00.000Z',
+      sourceLastModified: '2026-10-01T00:00:00.000Z',
+      sha256: 'abc123',
+      retrievedAt: '2026-11-01T12:00:00.000Z',
+      cachedAt: '2026-11-01T12:00:00.000Z',
+      expiresAt: '2026-11-01T12:10:00.000Z',
+      snapshotAgeHours: 756,
+      freshnessStatus: 'stale',
+      fromCache: false,
+      coalesced: false,
+      annualizationNotice:
+        'Headline/Core PCE monthly changes are non-annualized MoM % (SA).',
+      primarySeriesCode: 'DPCCRGM',
+      series: [
+        {
+          seriesCode: 'DPCCRGM',
+          seriesRole: 'primary',
+          sourceTable: 'T20807',
+          expectedLine: 25,
+          resolvedLine: 26,
+          lineMatchesExpected: false,
+          frequency: 'Monthly',
+          metricName: 'Fisher Price Index',
+          calculationType: 'Percent change',
+          seasonalAdjustment: 'SA',
+          isAnnualizedRate: false,
+          defaultScale: 0,
+          unit: 'Monthly Percent Change (MoM %, non-annualized, SA)',
+          latestObservation: { period: '2026M09', value: 0.2 },
+          observations: [{ period: '2026M09', value: 0.2 }],
+        },
+      ],
+      normalizedObservations: [],
+    });
+
+    render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', {
+      name: /Release usd-pce-core__2026-09/i,
+    });
+
+    await user.click(
+      screen.getByRole('tab', { name: /Publish Official Actual/i }),
+    );
+
+    const prefillRegion = screen.getByRole('region', {
+      name: /Official Release Prefill Assistant/i,
+    });
+
+    // 1) Start CPI fetch, then immediately switch release to BEA Core PCE before it resolves
+    await user.click(
+      within(prefillRegion).getByRole('button', {
+        name: /Fetch Official Prefill Candidate/i,
+      }),
+    );
+
+    await user.selectOptions(
+      screen.getByLabelText(/Eligible Unreleased \/ Missing Release/i),
+      'usd-pce-core__2026-09',
+    );
+
+    // Resolve stale CPI fetch after switching release — must be discarded cleanly
+    staleCpiDeferred.resolve({
+      ok: false,
+      indicatorId: 'usd-cpi-headline',
+      officialSeriesId: 'CUSR0000SA0',
+      error: {
+        code: 'NETWORK_ERROR',
+        message: 'Stale error that must not appear',
+        occurredAt: '2026-11-12T13:35:00.000Z',
+      },
+      coalesced: false,
+      quotaStatus: hoisted.mockGetBlsConnectorStatus(),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      within(prefillRegion).queryByText(/Stale error that must not appear/i),
+    ).not.toBeInTheDocument();
+
+    // 2) Switch back to CPI and verify unavailable/X observation never turns into zero or marks missing
+    await user.selectOptions(
+      screen.getByLabelText(/Eligible Unreleased \/ Missing Release/i),
+      'usd-cpi-headline__2026-10',
+    );
+    await user.click(
+      within(prefillRegion).getByRole('button', {
+        name: /Fetch Official Prefill Candidate/i,
+      }),
+    );
+
+    expect(
+      await within(prefillRegion).findByText(
+        /Official Observation Unavailable for 2026-10/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(prefillRegion).queryByRole('button', {
+        name: /Apply Value & Source URL to Draft/i,
+      }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Official Actual Value/i)).toHaveValue('');
+    expect(hoisted.mockMarkReleaseMissing).not.toHaveBeenCalled();
+    expect(hoisted.mockPublishInitialRelease).not.toHaveBeenCalled();
+
+    // 3) Switch to BEA Core PCE -> surfaces stale + NIPA line-drift warnings, applies draft, allows manual override
+    await user.selectOptions(
+      screen.getByLabelText(/Eligible Unreleased \/ Missing Release/i),
+      'usd-pce-core__2026-09',
+    );
+    await user.click(
+      within(prefillRegion).getByRole('button', {
+        name: /Fetch Official Prefill Candidate/i,
+      }),
+    );
+
+    expect(
+      await within(prefillRegion).findByText(/BEA snapshot is flagged STALE/i),
+    ).toBeInTheDocument();
+    expect(
+      within(prefillRegion).getByText(
+        /BEA NIPA line drift detected on T20807 for DPCCRGM/i,
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(prefillRegion).getByRole('button', {
+        name: /Apply Value & Source URL to Draft/i,
+      }),
+    );
+
+    const valueInput = screen.getByLabelText(/Official Actual Value/i);
+    expect(valueInput).toHaveValue('0.2');
+    expect(
+      screen.getByLabelText(/Official Source Publication Timestamp \(UTC\)/i),
+    ).toHaveValue('');
+
+    // Manual override remains completely editable
+    await user.clear(valueInput);
+    await user.type(valueInput, '0.25');
+    expect(valueInput).toHaveValue('0.25');
+  });
+
+  it('15. Stage 2 Prefill: scales JOLTS thousands to millions, warns when BLS daily quota is 0, and discards stale fetch on Admin session change', async () => {
+    const user = userEvent.setup();
+    const releases: EconomicReleaseDoc[] = [
+      {
+        id: 'usd-jolts-open__2026-09',
+        indicatorId: 'usd-jolts-open',
+        indicatorCode: 'JOLTS-OPEN',
+        referencePeriod: '2026-09',
+        scheduledReleaseUtc: makeTimestamp('2026-10-29T14:00:00Z'),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'Millions of Openings',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: makeTimestamp('2026-10-01T12:00:00Z'),
+        updatedAt: makeTimestamp('2026-10-01T12:00:00Z'),
+      },
+    ];
+
+    hoisted.mockFetchEconomicReleasesReadOnly.mockResolvedValue({
+      status: 'ready',
+      data: releases,
+      source: 'firestore',
+      fetchedAtIso: '2026-11-01T12:00:00.000Z',
+    });
+
+    hoisted.mockGetBlsConnectorStatus.mockReturnValue({
+      endpoint: 'https://api.bls.gov/publicAPI/v1/timeseries/data/',
+      apiVersion: 'v1-unregistered',
+      verifiedSeriesCount: 12,
+      queriesUsedToday: 25,
+      dailyQueryLimit: 25,
+      queriesRemainingToday: 0,
+      quotaDayKey: '2026-11-12',
+      requestsInCurrent10sWindow: 0,
+      maxRequestsPer10Seconds: 50,
+      inFlightCount: 0,
+      lastSuccessfulFetchAt: null,
+      lastSuccessfulSeriesIds: [],
+      lastError: null,
+    });
+
+    const staleJoltsDeferred = createDeferred<unknown>();
+    hoisted.mockFetchVerifiedBlsSeriesViaBrowserGet
+      .mockReturnValueOnce(staleJoltsDeferred.promise)
+      .mockResolvedValueOnce({
+        ok: true,
+        transport: 'browser-get-v1',
+        requestUrl:
+          'https://api.bls.gov/publicAPI/v1/timeseries/data/JTS000000000000000JOL',
+        indicatorId: 'usd-jolts-open',
+        code: 'JOLTS-OPEN',
+        officialSeriesId: 'JTS000000000000000JOL',
+        sourceAgency: 'Bureau of Labor Statistics (BLS)',
+        sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+        sourceAttribution: 'BLS Public Data API v1',
+        retrievedAt: '2026-10-29T14:05:00.000Z',
+        cachedAt: '2026-10-29T14:05:00.000Z',
+        expiresAt: '2026-10-29T14:35:00.000Z',
+        fromCache: true,
+        coalesced: false,
+        threeYearWindowOnly: true,
+        historyLimitNote: '3y',
+        yearsCovered: [2026],
+        blsStatus: 'REQUEST_SUCCEEDED',
+        blsMessages: [],
+        validCount: 1,
+        missingValueCount: 0,
+        isEmpty: false,
+        observations: [
+          {
+            indicatorId: 'usd-jolts-open',
+            officialSeriesId: 'JTS000000000000000JOL',
+            sourceAgency: 'Bureau of Labor Statistics (BLS)',
+            observationYear: 2026,
+            observationPeriod: 'M09',
+            rawValue: 8059,
+            unit: 'Thousands of Openings (SA)',
+            sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+            retrievedAt: '2026-10-29T14:05:00.000Z',
+            validationStatus: 'valid',
+            footnotes: [],
+          },
+        ],
+      });
+
+    const { rerender } = render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', {
+      name: /Release usd-jolts-open__2026-09/i,
+    });
+
+    await user.click(
+      screen.getByRole('tab', { name: /Publish Official Actual/i }),
+    );
+
+    const prefillRegion = screen.getByRole('region', {
+      name: /Official Release Prefill Assistant/i,
+    });
+    expect(
+      within(prefillRegion).getByText(
+        /Shared BLS v1 daily quota \(25 queries\/day\) is currently exhausted/i,
+      ),
+    ).toBeInTheDocument();
+
+    // Start JOLTS fetch under admin-uid-1
+    await user.click(
+      within(prefillRegion).getByRole('button', {
+        name: /Fetch Official Prefill Candidate/i,
+      }),
+    );
+
+    // Switch Admin UID before deferred promise resolves
+    Object.assign(hoisted.authState, {
+      ...hoisted.defaultAuth,
+      user: {
+        uid: 'admin-uid-2',
+        email: 'admin2@example.com',
+        displayName: 'Backup Admin',
+      },
+    });
+    rerender(<AdminReleaseManagementView />);
+
+    staleJoltsDeferred.resolve({
+      ok: false,
+      transport: 'browser-get-v1',
+      error: {
+        code: 'DAILY_LIMIT_EXCEEDED',
+        message: 'Stale UID quota error',
+        occurredAt: '2026-10-29T14:05:00.000Z',
+      },
+      coalesced: false,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Wait for admin-uid-2's reloaded prefill region and verify stale error never rendered
+    const reloadedPrefillRegion = await screen.findByRole('region', {
+      name: /Official Release Prefill Assistant/i,
+    });
+    expect(
+      within(reloadedPrefillRegion).queryByText(/Stale UID quota error/i),
+    ).not.toBeInTheDocument();
+
+    // Now fetch cached JOLTS response under admin-uid-2 and verify 8059 -> 8.059 scaling
+    await user.click(
+      await within(reloadedPrefillRegion).findByRole('button', {
+        name: /Fetch Official Prefill Candidate/i,
+      }),
+    );
+
+    expect(
+      await within(reloadedPrefillRegion).findByText(
+        /8\.059 \(Millions of Openings\)/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(reloadedPrefillRegion).getByText(/Scaled × 0\.001/i),
+    ).toBeInTheDocument();
+    expect(
+      within(reloadedPrefillRegion).getByText('Cached Response'),
+    ).toBeInTheDocument();
   });
 });

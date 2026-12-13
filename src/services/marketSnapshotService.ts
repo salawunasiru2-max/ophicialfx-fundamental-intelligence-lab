@@ -916,13 +916,29 @@ async function createSnapshotInternal(params: {
   const snapshotDocRef = doc(services.db, targetCollection, snapshotId);
 
   try {
-    const existingSnap = await getDocFromServer(snapshotDocRef);
-    if (existingSnap.exists()) {
-      return snapshotFailure(
-        'duplicate_snapshot',
-        `Market snapshot "${snapshotId}" already exists in /${targetCollection}; use null-only backfill instead of overwriting.`,
-        snapshotId,
+    if (params.target === 'personal' && params.ownerUid !== null) {
+      const existingPersonalSnap = await getDocsFromServer(
+        query(
+          collection(services.db, PERSONAL_MARKET_SNAPSHOTS_COLLECTION),
+          where('ownerUid', '==', params.ownerUid),
+        ),
       );
+      if (existingPersonalSnap.docs.some((d) => d.id === snapshotId)) {
+        return snapshotFailure(
+          'duplicate_snapshot',
+          `Market snapshot "${snapshotId}" already exists in /${targetCollection}; use null-only backfill instead of overwriting.`,
+          snapshotId,
+        );
+      }
+    } else {
+      const existingSnap = await getDocFromServer(snapshotDocRef);
+      if (existingSnap.exists()) {
+        return snapshotFailure(
+          'duplicate_snapshot',
+          `Market snapshot "${snapshotId}" already exists in /${targetCollection}; use null-only backfill instead of overwriting.`,
+          snapshotId,
+        );
+      }
     }
   } catch (error) {
     return classifyFirestoreSnapshotError(error, snapshotId);
@@ -1049,17 +1065,39 @@ async function backfillSnapshotInternal(params: {
   let existingState: ExistingMarketSnapshotState;
   let existingUpdatedAtMs: number;
   try {
-    const existingSnap = await getDocFromServer(snapshotDocRef);
-    if (!existingSnap.exists()) {
-      return snapshotFailure(
-        'not_found',
-        `Market snapshot "${snapshotId}" was not found in /${targetCollection}.`,
-        snapshotId,
+    let rawExistingData: Record<string, unknown>;
+    if (target === 'personal') {
+      const ownerSnapshotsSnap = await getDocsFromServer(
+        query(
+          collection(services.db, PERSONAL_MARKET_SNAPSHOTS_COLLECTION),
+          where('ownerUid', '==', authorizedByUid),
+        ),
       );
+      const matchedSnapshotDoc = ownerSnapshotsSnap.docs.find(
+        (d) => d.id === snapshotId,
+      );
+      if (!matchedSnapshotDoc) {
+        return snapshotFailure(
+          'not_found',
+          `Market snapshot "${snapshotId}" was not found in /${targetCollection}.`,
+          snapshotId,
+        );
+      }
+      rawExistingData = matchedSnapshotDoc.data() as Record<string, unknown>;
+    } else {
+      const existingSnap = await getDocFromServer(snapshotDocRef);
+      if (!existingSnap.exists()) {
+        return snapshotFailure(
+          'not_found',
+          `Market snapshot "${snapshotId}" was not found in /${targetCollection}.`,
+          snapshotId,
+        );
+      }
+      rawExistingData = existingSnap.data() as Record<string, unknown>;
     }
 
     const parsed = toExistingMarketSnapshotState(
-      existingSnap.data() as Record<string, unknown>,
+      rawExistingData,
       snapshotId,
     );
     if (!parsed) {

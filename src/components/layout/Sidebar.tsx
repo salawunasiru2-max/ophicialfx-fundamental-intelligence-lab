@@ -20,7 +20,7 @@ interface NavItem {
 const PUBLIC_NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Lab Overview', icon: Compass },
   { id: 'indicators', label: 'USD Indicator Registry', icon: Database },
-  { id: 'forecast-scaffold', label: 'Pre-Release Scaffold', icon: Activity },
+  { id: 'forecast-scaffold', label: 'Forecast Workspace', icon: Activity },
   { id: 'architecture', label: 'Architecture & Quotas', icon: Layers },
 ];
 

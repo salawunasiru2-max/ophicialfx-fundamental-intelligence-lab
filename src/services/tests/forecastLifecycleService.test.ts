@@ -45,6 +45,12 @@ const hoistedMocks = vi.hoisted(() => {
     nextReadbackOverride: null as
       | ((path: string) => Record<string, unknown> | null | undefined)
       | null,
+    nextGetDocsOverride: null as
+      | ((
+          q: MockQueryRef,
+        ) => Array<{ id: string; data: () => Record<string, unknown> }> | undefined)
+      | null,
+    simulateMissingForecastPermissionDenied: true,
     callLog: [] as string[],
   };
 
@@ -81,6 +87,11 @@ const mockSetDoc = vi.fn(async (ref: MockDocRef, data: Record<string, unknown>) 
     const err = state.nextSetError;
     state.nextSetError = null;
     throw err;
+  }
+  if (ref.path.startsWith('pre_release_forecasts/') && docs.has(ref.path)) {
+    const ruleErr = new Error('Missing or insufficient permissions.');
+    (ruleErr as Error & { code: string }).code = 'permission-denied';
+    throw ruleErr;
   }
   docs.set(ref.path, resolveSentinels(data));
 });
@@ -129,6 +140,15 @@ const mockGetDocFromServer = vi.fn(async (ref: MockDocRef) => {
     }
   }
   const found = docs.get(ref.path);
+  if (
+    state.simulateMissingForecastPermissionDenied &&
+    ref.path.startsWith('pre_release_forecasts/') &&
+    (!found || found.ownerUid !== state.currentUser?.uid)
+  ) {
+    const ruleErr = new Error('Missing or insufficient permissions.');
+    (ruleErr as Error & { code: string }).code = 'permission-denied';
+    throw ruleErr;
+  }
   return {
     id: ref.id,
     exists: () => found !== undefined,
@@ -142,6 +162,12 @@ const mockGetDocsFromServer = vi.fn(async (q: MockQueryRef) => {
     const err = state.nextGetDocsError;
     state.nextGetDocsError = null;
     throw err;
+  }
+  if (state.nextGetDocsOverride) {
+    const override = state.nextGetDocsOverride(q);
+    if (override !== undefined) {
+      return { docs: override };
+    }
   }
   const prefix = `${q.collectionPath}/`;
   const matched: Array<{ id: string; data: () => Record<string, unknown> }> = [];
@@ -268,6 +294,8 @@ describe('forecastLifecycleService (Stage D1)', () => {
     state.nextDeleteError = null;
     state.nextGetDocsError = null;
     state.nextReadbackOverride = null;
+    state.nextGetDocsOverride = null;
+    state.simulateMissingForecastPermissionDenied = true;
     state.currentUser = {
       uid: 'trader-uid-1',
       email: 'trader@example.com',
@@ -310,9 +338,14 @@ describe('forecastLifecycleService (Stage D1)', () => {
       expect(res.document.usdPairScope).toBe('DXY');
     }
     expect(mockSetDoc).toHaveBeenCalledTimes(1);
-    expect(state.callLog).toContain(
-      'getDocFromServer:pre_release_forecasts/trader-uid-1__usd-cpi-core__2026-10',
-    );
+    const expectedPath =
+      'pre_release_forecasts/trader-uid-1__usd-cpi-core__2026-10';
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      'getDocFromServer:indicators/usd-cpi-core',
+      `setDoc:${expectedPath}`,
+      `getDocFromServer:${expectedPath}`,
+    ]);
   });
 
   it('rejects duplicate forecast creation without overwriting existing draft', async () => {
@@ -429,6 +462,8 @@ describe('forecastLifecycleService (Stage D1)', () => {
       expect(listRes.data[0].forecastValue).toBe(0);
     }
 
+    // fetchMyForecastById remains an untouched secondary getDocFromServer read path
+    state.simulateMissingForecastPermissionDenied = false;
     const crossSingle = await fetchMyForecastById('other-user__usd-nfp__2026-10');
     expect(crossSingle.status).toBe('ownership_mismatch');
     expect(crossSingle.data).toBeNull();
@@ -582,6 +617,8 @@ describe('forecastLifecycleService (Stage D1)', () => {
       expect(deleted.verifiedByServerRead).toBe(true);
     }
 
+    // fetchMyForecastById remains an untouched secondary getDocFromServer read path
+    state.simulateMissingForecastPermissionDenied = false;
     const fetchAfter = await fetchMyForecastById(created.forecastId);
     expect(fetchAfter.status).toBe('not_found');
   });
@@ -664,6 +701,8 @@ describe('forecastLifecycleService (Stage D1)', () => {
     });
 
     const otherId = 'other-user__usd-nfp__2026-10';
+    state.callLog.length = 0;
+    vi.clearAllMocks();
     const upd = await updateForecastDraft({
       forecastId: otherId,
       patch: { forecastValue: 200 },
@@ -679,13 +718,19 @@ describe('forecastLifecycleService (Stage D1)', () => {
     });
     const del = await deleteForecastDraft({ forecastId: otherId });
 
+    // All four mutation paths query strictly by ownerUid equality, so foreign docs are excluded cleanly
     for (const res of [upd, lnk, lck, del]) {
       expect(res.ok).toBe(false);
       if (!res.ok) {
         expect(res.committed).toBe(false);
-        expect(res.reason).toBe('ownership_mismatch');
+        expect(res.reason).toBe('not_found');
       }
     }
+    expect(
+      state.callLog.some((entry) =>
+        entry.startsWith('getDocFromServer:pre_release_forecasts/'),
+      ),
+    ).toBe(false);
     expect(mockUpdateDoc).not.toHaveBeenCalled();
     expect(mockDeleteDoc).not.toHaveBeenCalled();
   });
@@ -869,13 +914,11 @@ describe('forecastLifecycleService (Stage D1)', () => {
     if (!created.ok) return;
 
     // 1. Update readback mismatch when confidenceNote did not persist as expected
-    let updateSeen = false;
     state.nextReadbackOverride = (path) => {
-      if (path === `pre_release_forecasts/${created.forecastId}` && updateSeen) {
+      if (path === `pre_release_forecasts/${created.forecastId}`) {
         const stored = docs.get(path);
         return stored ? { ...stored, confidenceNote: 'Corrupted note' } : undefined;
       }
-      updateSeen = true;
       return undefined;
     };
     const badUpdateReadback = await updateForecastDraft({
@@ -900,19 +943,15 @@ describe('forecastLifecycleService (Stage D1)', () => {
     }
 
     // 2. Lock readback mismatch when server readback returns late lockedAt (>= scheduledReleaseUtc)
-    let lockReads = 0;
     state.nextReadbackOverride = (path) => {
       if (path === `pre_release_forecasts/${created.forecastId}`) {
-        lockReads += 1;
-        if (lockReads >= 2) {
-          const stored = docs.get(path);
-          return stored
-            ? {
-                ...stored,
-                lockedAt: MockTimestamp.fromMillis(SCHEDULED_UTC_MS + 1_000),
-              }
-            : undefined;
-        }
+        const stored = docs.get(path);
+        return stored
+          ? {
+              ...stored,
+              lockedAt: MockTimestamp.fromMillis(SCHEDULED_UTC_MS + 1_000),
+            }
+          : undefined;
       }
       return undefined;
     };
@@ -936,13 +975,13 @@ describe('forecastLifecycleService (Stage D1)', () => {
       });
     }
 
-    // 3. Delete readback mismatch when doc still appears on server after deleteDoc
-    let deleteReads = 0;
-    state.nextReadbackOverride = (path) => {
-      if (path === `pre_release_forecasts/${created.forecastId}`) {
-        deleteReads += 1;
-        if (deleteReads >= 2) {
-          return { ...storedDraft };
+    // 3. Delete readback mismatch when post-delete owner query still sees the doc on server
+    let deleteQueries = 0;
+    state.nextGetDocsOverride = (q) => {
+      if (q.collectionPath === 'pre_release_forecasts') {
+        deleteQueries += 1;
+        if (deleteQueries >= 2 && storedDraft) {
+          return [{ id: created.forecastId, data: () => ({ ...storedDraft }) }];
         }
       }
       return undefined;
@@ -950,10 +989,467 @@ describe('forecastLifecycleService (Stage D1)', () => {
     const badDeleteReadback = await deleteForecastDraft({
       forecastId: created.forecastId,
     });
+    state.nextGetDocsOverride = null;
     expect(badDeleteReadback.ok).toBe(false);
     if (!badDeleteReadback.ok) {
       expect(badDeleteReadback.committed).toBe('unverified');
       expect(badDeleteReadback.reason).toBe('verification_failed');
     }
+  });
+
+  it('creates locked forecasts without pre-write getDocFromServer and detects duplicates via ownerUid query without retrying', async () => {
+    state.callLog.length = 0;
+    const lockedCreate = await createLockedForecast({
+      indicatorId: 'usd-nfp',
+      referencePeriod: '2026-10',
+      releaseId: 'usd-nfp__2026-10',
+      forecastValue: 205,
+      economicBias: 'above_consensus',
+      usdDirectionPrediction: 'bullish',
+      usdPairScope: 'DXY',
+      referenceNowUtcMs: SCHEDULED_UTC_MS - 120_000,
+    });
+
+    expect(lockedCreate.ok).toBe(true);
+    if (!lockedCreate.ok) return;
+
+    const docPath = 'pre_release_forecasts/trader-uid-1__usd-nfp__2026-10';
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      'getDocFromServer:indicators/usd-nfp',
+      'getDocFromServer:economic_releases/usd-nfp__2026-10',
+      `setDoc:${docPath}`,
+      `getDocFromServer:${docPath}`,
+    ]);
+
+    const snapshotBeforeDup = { ...docs.get(docPath) };
+    state.callLog.length = 0;
+    const dupLocked = await createLockedForecast({
+      indicatorId: 'usd-nfp',
+      referencePeriod: '2026-10',
+      releaseId: 'usd-nfp__2026-10',
+      forecastValue: 250,
+      economicBias: 'above_consensus',
+      usdDirectionPrediction: 'bullish',
+      usdPairScope: 'DXY',
+      referenceNowUtcMs: SCHEDULED_UTC_MS - 120_000,
+    });
+
+    expect(dupLocked.ok).toBe(false);
+    if (!dupLocked.ok) {
+      expect(dupLocked.committed).toBe(false);
+      expect(dupLocked.reason).toBe('duplicate_forecast');
+    }
+    expect(mockSetDoc).toHaveBeenCalledTimes(1);
+    expect(docs.get(docPath)).toEqual(snapshotBeforeDup);
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      'getDocFromServer:indicators/usd-nfp',
+      'getDocFromServer:economic_releases/usd-nfp__2026-10',
+    ]);
+  });
+
+  it('verifies deleteForecastDraft under strict missing-document permission-denied rules without any getDocFromServer call', async () => {
+    const created = await createForecastDraft({
+      indicatorId: 'usd-nfp',
+      referencePeriod: '2026-10',
+      forecastValue: 180,
+      economicBias: 'inline',
+      usdDirectionPrediction: 'neutral',
+      usdPairScope: 'DXY',
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const forecastPath = `pre_release_forecasts/${created.forecastId}`;
+
+    // 1. Pre-delete missing document returns not_found without getDocFromServer or deleteDoc
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    const missingDelete = await deleteForecastDraft({
+      forecastId: 'trader-uid-1__usd-nfp__2099-01',
+    });
+    expect(missingDelete.ok).toBe(false);
+    if (!missingDelete.ok) {
+      expect(missingDelete.committed).toBe(false);
+      expect(missingDelete.reason).toBe('not_found');
+    }
+    expect(mockDeleteDoc).not.toHaveBeenCalled();
+    expect(state.callLog).toEqual(['getDocsFromServer:pre_release_forecasts']);
+
+    // 2. Successful delete under simulateMissingForecastPermissionDenied === true
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    const successDelete = await deleteForecastDraft({
+      forecastId: created.forecastId,
+    });
+    expect(successDelete.ok).toBe(true);
+    if (successDelete.ok) {
+      expect(successDelete.committed).toBe(true);
+      expect(successDelete.verifiedByServerRead).toBe(true);
+      expect(successDelete.forecastId).toBe(created.forecastId);
+    }
+    expect(docs.has(forecastPath)).toBe(false);
+    expect(mockDeleteDoc).toHaveBeenCalledTimes(1);
+    expect(mockGetDocFromServer).not.toHaveBeenCalled();
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      `deleteDoc:${forecastPath}`,
+      'getDocsFromServer:pre_release_forecasts',
+    ]);
+    for (const call of mockGetDocsFromServer.mock.calls) {
+      expect(call[0].filters).toEqual([
+        { field: 'ownerUid', value: 'trader-uid-1' },
+      ]);
+    }
+
+    // 3. Failed deleteDoc returns committed: false without retrying or post-delete query
+    const recreated = await createForecastDraft({
+      indicatorId: 'usd-nfp',
+      referencePeriod: '2026-10',
+      forecastValue: 182,
+      economicBias: 'inline',
+      usdDirectionPrediction: 'neutral',
+      usdPairScope: 'DXY',
+    });
+    expect(recreated.ok).toBe(true);
+    if (!recreated.ok) return;
+
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    state.nextDeleteError = Object.assign(new Error('PERMISSION_DENIED'), {
+      code: 'permission-denied',
+    });
+    const failedDelete = await deleteForecastDraft({
+      forecastId: recreated.forecastId,
+    });
+    expect(failedDelete.ok).toBe(false);
+    if (!failedDelete.ok) {
+      expect(failedDelete.committed).toBe(false);
+      expect(failedDelete.reason).toBe('permission_denied');
+    }
+    expect(mockDeleteDoc).toHaveBeenCalledTimes(1);
+    expect(docs.has(forecastPath)).toBe(true);
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      `deleteDoc:${forecastPath}`,
+    ]);
+
+    // 4. Failed post-delete verification query returns committed: 'unverified' without retrying deleteDoc
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    let queryCount = 0;
+    mockGetDocsFromServer.mockImplementationOnce(async (q: MockQueryRef) => {
+      queryCount += 1;
+      state.callLog.push(`getDocsFromServer:${q.collectionPath}`);
+      const stored = docs.get(forecastPath);
+      return {
+        docs: stored ? [{ id: recreated.forecastId, data: () => ({ ...stored }) }] : [],
+      };
+    });
+    mockGetDocsFromServer.mockImplementationOnce(async (q: MockQueryRef) => {
+      queryCount += 1;
+      state.callLog.push(`getDocsFromServer:${q.collectionPath}`);
+      throw Object.assign(new Error('the client is offline'), {
+        code: 'unavailable',
+      });
+    });
+
+    const failedVerify = await deleteForecastDraft({
+      forecastId: recreated.forecastId,
+    });
+    expect(queryCount).toBe(2);
+    expect(failedVerify.ok).toBe(false);
+    if (!failedVerify.ok) {
+      expect(failedVerify.committed).toBe('unverified');
+      expect(failedVerify.reason).toBe('firestore_unavailable');
+    }
+    expect(mockDeleteDoc).toHaveBeenCalledTimes(1);
+    expect(mockGetDocFromServer).not.toHaveBeenCalled();
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      `deleteDoc:${forecastPath}`,
+      'getDocsFromServer:pre_release_forecasts',
+    ]);
+
+    // 5. Defense-in-depth: mismatched ownerUid returned in query results is rejected before deleteDoc
+    const storedForMismatch = {
+      id: 'forged-doc',
+      ownerUid: 'other-user',
+      indicatorId: 'usd-nfp',
+      releaseId: null,
+      referencePeriod: '2026-10',
+      forecastValue: 185,
+      forecastRangeLow: null,
+      forecastRangeHigh: null,
+      economicBias: 'inline',
+      usdDirectionPrediction: 'neutral',
+      usdPairScope: 'DXY',
+      confidenceNote: null,
+      lockState: 'draft',
+      createdAt: MockTimestamp.fromMillis(state.serverNowMs),
+      updatedAt: MockTimestamp.fromMillis(state.serverNowMs),
+      lockedAt: null,
+    };
+    state.nextGetDocsOverride = () => [
+      { id: 'forged-doc', data: () => ({ ...storedForMismatch }) },
+    ];
+    vi.clearAllMocks();
+    const mismatchDelete = await deleteForecastDraft({
+      forecastId: 'forged-doc',
+    });
+    state.nextGetDocsOverride = null;
+    expect(mismatchDelete.ok).toBe(false);
+    if (!mismatchDelete.ok) {
+      expect(mismatchDelete.committed).toBe(false);
+      expect(mismatchDelete.reason).toBe('ownership_mismatch');
+    }
+    expect(mockDeleteDoc).not.toHaveBeenCalled();
+  });
+
+  it('verifies updateForecastDraft, linkForecastToScheduledRelease, and lockPreReleaseForecast under strict pre_release_forecasts rules', async () => {
+    const missingId = 'trader-uid-1__usd-nfp__2099-01';
+    const foreignId = 'other-user__usd-nfp__2026-10';
+    docs.set(`pre_release_forecasts/${foreignId}`, {
+      id: foreignId,
+      ownerUid: 'other-user',
+      indicatorId: 'usd-nfp',
+      releaseId: null,
+      referencePeriod: '2026-10',
+      forecastValue: 195,
+      forecastRangeLow: null,
+      forecastRangeHigh: null,
+      economicBias: 'above_consensus',
+      usdDirectionPrediction: 'bullish',
+      usdPairScope: 'DXY',
+      confidenceNote: null,
+      lockState: 'draft',
+      createdAt: MockTimestamp.fromMillis(state.serverNowMs),
+      updatedAt: MockTimestamp.fromMillis(state.serverNowMs),
+      lockedAt: null,
+    });
+
+    // 1. Missing forecast returns not_found without pre-write getDocFromServer on pre_release_forecasts or updateDoc
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    const missingUpd = await updateForecastDraft({
+      forecastId: missingId,
+      patch: { forecastValue: 210 },
+    });
+    const missingLink = await linkForecastToScheduledRelease({
+      forecastId: missingId,
+      releaseId: 'usd-nfp__2026-10',
+      referenceNowUtcMs: state.serverNowMs,
+    });
+    const missingLock = await lockPreReleaseForecast({
+      forecastId: missingId,
+      referenceNowUtcMs: state.serverNowMs,
+    });
+
+    for (const res of [missingUpd, missingLink, missingLock]) {
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.committed).toBe(false);
+        expect(res.reason).toBe('not_found');
+      }
+    }
+    expect(
+      state.callLog.some((entry) =>
+        entry.startsWith('getDocFromServer:pre_release_forecasts/'),
+      ),
+    ).toBe(false);
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
+
+    // 2. Foreign forecast cannot be updated, linked, or locked via query or forged ownerUid
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    const foreignUpd = await updateForecastDraft({
+      forecastId: foreignId,
+      patch: { forecastValue: 210 },
+    });
+    const foreignLink = await linkForecastToScheduledRelease({
+      forecastId: foreignId,
+      releaseId: 'usd-nfp__2026-10',
+      referenceNowUtcMs: state.serverNowMs,
+    });
+    const foreignLock = await lockPreReleaseForecast({
+      forecastId: foreignId,
+      referenceNowUtcMs: state.serverNowMs,
+    });
+    for (const res of [foreignUpd, foreignLink, foreignLock]) {
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.committed).toBe(false);
+        expect(res.reason).toBe('not_found');
+      }
+    }
+    expect(
+      state.callLog.some((entry) =>
+        entry.startsWith('getDocFromServer:pre_release_forecasts/'),
+      ),
+    ).toBe(false);
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
+
+    const forgedDoc = docs.get(`pre_release_forecasts/${foreignId}`)!;
+    state.nextGetDocsOverride = () => [
+      { id: foreignId, data: () => ({ ...forgedDoc }) },
+    ];
+    vi.clearAllMocks();
+    const mismatchUpd = await updateForecastDraft({
+      forecastId: foreignId,
+      patch: { forecastValue: 210 },
+    });
+    const mismatchLink = await linkForecastToScheduledRelease({
+      forecastId: foreignId,
+      releaseId: 'usd-nfp__2026-10',
+      referenceNowUtcMs: state.serverNowMs,
+    });
+    const mismatchLock = await lockPreReleaseForecast({
+      forecastId: foreignId,
+      referenceNowUtcMs: state.serverNowMs,
+    });
+    state.nextGetDocsOverride = null;
+    for (const res of [mismatchUpd, mismatchLink, mismatchLock]) {
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.committed).toBe(false);
+        expect(res.reason).toBe('ownership_mismatch');
+      }
+    }
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
+
+    // 3. Valid owner draft update, release link, and lock use pre-write ownerUid query + post-write readback
+    const created = await createForecastDraft({
+      indicatorId: 'usd-nfp',
+      referencePeriod: '2026-10',
+      forecastValue: 185,
+      economicBias: 'above_consensus',
+      usdDirectionPrediction: 'bullish',
+      usdPairScope: 'DXY',
+      confidenceNote: 'Initial thesis.',
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const forecastPath = `pre_release_forecasts/${created.forecastId}`;
+
+    // 3a. Valid updateForecastDraft
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    const updated = await updateForecastDraft({
+      forecastId: created.forecastId,
+      patch: { forecastValue: 192, confidenceNote: 'Revised thesis.' },
+    });
+    expect(updated.ok).toBe(true);
+    if (updated.ok) {
+      expect(updated.document.forecastValue).toBe(192);
+      expect(updated.document.confidenceNote).toBe('Revised thesis.');
+      expect(updated.verifiedByServerRead).toBe(true);
+    }
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      `updateDoc:${forecastPath}`,
+      `getDocFromServer:${forecastPath}`,
+    ]);
+    expect(mockGetDocsFromServer.mock.calls[0][0].filters).toEqual([
+      { field: 'ownerUid', value: 'trader-uid-1' },
+    ]);
+
+    // 3b. Valid linkForecastToScheduledRelease + duplicate link protection
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    const linked = await linkForecastToScheduledRelease({
+      forecastId: created.forecastId,
+      releaseId: 'usd-nfp__2026-10',
+      referenceNowUtcMs: state.serverNowMs,
+    });
+    expect(linked.ok).toBe(true);
+    if (linked.ok) {
+      expect(linked.document.releaseId).toBe('usd-nfp__2026-10');
+      expect(linked.verifiedByServerRead).toBe(true);
+    }
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      'getDocFromServer:economic_releases/usd-nfp__2026-10',
+      `updateDoc:${forecastPath}`,
+      `getDocFromServer:${forecastPath}`,
+    ]);
+
+    vi.clearAllMocks();
+    const duplicateLink = await linkForecastToScheduledRelease({
+      forecastId: created.forecastId,
+      releaseId: 'usd-nfp__2026-10',
+      referenceNowUtcMs: state.serverNowMs,
+    });
+    expect(duplicateLink.ok).toBe(false);
+    if (!duplicateLink.ok) {
+      expect(duplicateLink.committed).toBe(false);
+      expect(duplicateLink.reason).toBe('immutable_release_link');
+    }
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
+
+    // 3c. Valid lockPreReleaseForecast + duplicate lock protection
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    const locked = await lockPreReleaseForecast({
+      forecastId: created.forecastId,
+      referenceNowUtcMs: state.serverNowMs,
+    });
+    expect(locked.ok).toBe(true);
+    if (locked.ok) {
+      expect(locked.document.lockState).toBe('locked');
+      expect(locked.verifiedByServerRead).toBe(true);
+    }
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      'getDocFromServer:economic_releases/usd-nfp__2026-10',
+      `updateDoc:${forecastPath}`,
+      `getDocFromServer:${forecastPath}`,
+    ]);
+
+    vi.clearAllMocks();
+    const duplicateLock = await lockPreReleaseForecast({
+      forecastId: created.forecastId,
+      referenceNowUtcMs: state.serverNowMs,
+    });
+    expect(duplicateLock.ok).toBe(false);
+    if (!duplicateLock.ok) {
+      expect(duplicateLock.committed).toBe(false);
+      expect(duplicateLock.reason).toBe('already_locked');
+    }
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
+
+    // 4. Failed updateDoc does not retry or issue post-write readback
+    const draftForFailure = await createForecastDraft({
+      indicatorId: 'usd-cpi-core',
+      referencePeriod: '2026-10',
+      forecastValue: 0.3,
+      economicBias: 'inline',
+      usdDirectionPrediction: 'neutral',
+      usdPairScope: 'DXY',
+    });
+    expect(draftForFailure.ok).toBe(true);
+    if (!draftForFailure.ok) return;
+
+    const failPath = `pre_release_forecasts/${draftForFailure.forecastId}`;
+    state.callLog.length = 0;
+    vi.clearAllMocks();
+    state.nextUpdateError = Object.assign(new Error('PERMISSION_DENIED'), {
+      code: 'permission-denied',
+    });
+    const failedUpd = await updateForecastDraft({
+      forecastId: draftForFailure.forecastId,
+      patch: { forecastValue: 0.4 },
+    });
+    expect(failedUpd.ok).toBe(false);
+    if (!failedUpd.ok) {
+      expect(failedUpd.committed).toBe(false);
+      expect(failedUpd.reason).toBe('permission_denied');
+    }
+    expect(mockUpdateDoc).toHaveBeenCalledTimes(1);
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      `updateDoc:${failPath}`,
+    ]);
   });
 });

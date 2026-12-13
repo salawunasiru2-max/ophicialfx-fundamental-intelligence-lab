@@ -50,6 +50,11 @@ const hoistedMocks = vi.hoisted(() => {
     nextReadbackOverride: null as
       | ((path: string) => Record<string, unknown> | null | undefined)
       | null,
+    nextGetDocsOverride: null as
+      | ((
+          collectionPath: string,
+        ) => Array<{ id: string; data: () => Record<string, unknown> }> | null)
+      | null,
     callLog: [] as string[],
   };
 
@@ -91,6 +96,11 @@ const mockSetDoc = vi.fn(async (ref: MockDocRef, data: Record<string, unknown>) 
       state.nextSetError = null;
       throw err;
     }
+  }
+  if (ref.path.startsWith('personal_evaluations/') && docs.has(ref.path)) {
+    const ruleErr = new Error('Missing or insufficient permissions.');
+    (ruleErr as Error & { code: string }).code = 'permission-denied';
+    throw ruleErr;
   }
   docs.set(ref.path, resolveSentinels(data));
 });
@@ -139,6 +149,28 @@ const mockGetDocFromServer = vi.fn(async (ref: MockDocRef) => {
     }
   }
   const found = docs.get(ref.path);
+  const currentUid = state.currentUser?.uid;
+  const isAdmin = state.adminMarkerStatus.status === 'admin';
+  if (
+    (ref.path.startsWith('personal_evaluations/') ||
+      ref.path.startsWith('personal_accuracy_summaries/') ||
+      ref.path.startsWith('personal_market_snapshots/')) &&
+    (!found || found.ownerUid !== currentUid)
+  ) {
+    const ruleErr = new Error('Missing or insufficient permissions.');
+    (ruleErr as Error & { code: string }).code = 'permission-denied';
+    throw ruleErr;
+  }
+  if (
+    ref.path.startsWith('pre_release_forecasts/') &&
+    (!found ||
+      (found.ownerUid !== currentUid &&
+        !(isAdmin && found.lockState === 'locked')))
+  ) {
+    const ruleErr = new Error('Missing or insufficient permissions.');
+    (ruleErr as Error & { code: string }).code = 'permission-denied';
+    throw ruleErr;
+  }
   return {
     id: ref.id,
     exists: () => found !== undefined,
@@ -152,6 +184,12 @@ const mockGetDocsFromServer = vi.fn(async (q: MockQueryRef) => {
     const err = state.nextGetDocsError;
     state.nextGetDocsError = null;
     throw err;
+  }
+  if (state.nextGetDocsOverride) {
+    const override = state.nextGetDocsOverride(q.collectionPath);
+    if (override !== null) {
+      return { docs: override };
+    }
   }
   const matched: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   const prefix = `${q.collectionPath}/`;
@@ -474,6 +512,7 @@ describe('forecastEvaluationService (Step E1-B)', () => {
     state.nextGetDocError = null;
     state.nextGetDocsError = null;
     state.nextReadbackOverride = null;
+    state.nextGetDocsOverride = null;
     state.callLog = [];
     setAdminUser();
     seedCoreFixtures();
@@ -530,7 +569,7 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       expect(adminPersonalSnapAttempt.reason).toBe('personal_snapshot_forbidden');
     }
 
-    // Cross-user personal evaluation rejected
+    // Cross-user personal evaluation excludes foreign forecast via ownerUid query cleanly
     setResearcherUser('researcher_b', true);
     const crossOwnerEval = await evaluateAndPersistPersonalForecast({
       forecastId: 'researcher_a__usd-nfp__2026-11',
@@ -543,7 +582,7 @@ describe('forecastEvaluationService (Step E1-B)', () => {
     });
     expect(crossOwnerEval.ok).toBe(false);
     if (!crossOwnerEval.ok) {
-      expect(crossOwnerEval.reason).toBe('ownership_mismatch');
+      expect(crossOwnerEval.reason).toBe('not_found');
     }
   });
 
@@ -566,7 +605,7 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       expect(scheduledReject.reason).toBe('release_not_published');
     }
 
-    // Draft forecast must be rejected
+    // Draft forecast belonging to another user remains hidden from Admin under draft-secrecy rules
     const draftReject = await evaluateAndPersistVerifiedOutcome({
       forecastId: 'researcher_b__usd-nfp__2026-11',
       releaseId: 'usd-nfp__2026-11',
@@ -577,7 +616,39 @@ describe('forecastEvaluationService (Step E1-B)', () => {
     });
     expect(draftReject.ok).toBe(false);
     if (!draftReject.ok) {
-      expect(draftReject.reason).toBe('forecast_not_locked');
+      expect(draftReject.reason).toBe('permission_denied');
+    }
+
+    // Admin's own draft forecast is rejected with forecast_not_locked
+    docs.set('pre_release_forecasts/admin-uid-1__usd-nfp__2026-11', {
+      id: 'admin-uid-1__usd-nfp__2026-11',
+      ownerUid: 'admin-uid-1',
+      indicatorId: 'usd-nfp',
+      releaseId: 'usd-nfp__2026-11',
+      referencePeriod: '2026-11',
+      forecastValue: 205,
+      forecastRangeLow: null,
+      forecastRangeHigh: null,
+      economicBias: 'above_consensus',
+      usdDirectionPrediction: 'bullish',
+      usdPairScope: 'DXY',
+      confidenceNote: null,
+      lockState: 'draft',
+      createdAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 120_000),
+      updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS - 120_000),
+      lockedAt: null,
+    });
+    const ownDraftReject = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'admin-uid-1__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(ownDraftReject.ok).toBe(false);
+    if (!ownDraftReject.ok) {
+      expect(ownDraftReject.reason).toBe('forecast_not_locked');
     }
 
     // All 4 supported horizons succeed with deterministic rev0 IDs
@@ -891,5 +962,374 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       expect(offlineEval.committed).toBe(false);
       expect(offlineEval.reason).toBe('firestore_unavailable');
     }
+  });
+
+  it('creates personal evaluations without pre-write getDocFromServer, detects duplicates without overwriting, and preserves verified_outcomes check', async () => {
+    setResearcherUser('researcher_a', true);
+    state.callLog = [];
+
+    const firstPersonal = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(firstPersonal.ok).toBe(true);
+    if (!firstPersonal.ok) return;
+
+    const evalPath =
+      'personal_evaluations/researcher_a__usd-nfp__2026-11__rev0__15m';
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      'getDocFromServer:economic_releases/usd-nfp__2026-11',
+      'getDocsFromServer:personal_market_snapshots',
+      'getDocsFromServer:personal_evaluations',
+      `setDoc:${evalPath}`,
+      `getDocFromServer:${evalPath}`,
+    ]);
+
+    const existingEval = { ...docs.get(evalPath) };
+    state.callLog = [];
+    const setCallsBeforeDup = mockSetDoc.mock.calls.length;
+    const dupPersonal = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(dupPersonal.ok).toBe(false);
+    if (!dupPersonal.ok) {
+      expect(dupPersonal.committed).toBe(false);
+      expect(dupPersonal.reason).toBe('duplicate_evaluation');
+    }
+    expect(mockSetDoc).toHaveBeenCalledTimes(setCallsBeforeDup);
+    expect(docs.get(evalPath)).toEqual(existingEval);
+
+    // Verified outcomes retain their existing pre-write getDocFromServer check
+    setAdminUser();
+    state.callLog = [];
+    const verifiedRes = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(verifiedRes.ok).toBe(true);
+    const verifiedPath =
+      'verified_outcomes/researcher_a__usd-nfp__2026-11__rev0__15m';
+    expect(state.callLog).toEqual([
+      'getDocFromServer:pre_release_forecasts/researcher_a__usd-nfp__2026-11',
+      'getDocFromServer:economic_releases/usd-nfp__2026-11',
+      'getDocFromServer:shared_market_snapshots/usd-nfp__2026-11__DXY',
+      `getDocFromServer:${verifiedPath}`,
+      `setDoc:${verifiedPath}`,
+      `getDocFromServer:${verifiedPath}`,
+    ]);
+  });
+
+  it('handles mixed existing and new personal accuracy summary buckets via single up-front list query and aborts before writing if initial query fails', async () => {
+    setResearcherUser('researcher_a', true);
+
+    // Step 1: Persist evaluation only for NFP (15m) -> recompute creates initial summary buckets
+    await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+
+    state.callLog = [];
+    const run1 = await recomputePersonalAccuracySummaries({ confirmWrite: true });
+    expect(run1.ok).toBe(true);
+    if (!run1.ok) return;
+    expect(run1.summaries.every((s) => s.operation === 'created')).toBe(true);
+    expect(
+      state.callLog.filter((c) => c === 'getDocsFromServer:personal_accuracy_summaries'),
+    ).toHaveLength(1);
+    expect(
+      state.callLog.some(
+        (c) =>
+          c.startsWith('getDocFromServer:personal_accuracy_summaries/') &&
+          state.callLog.indexOf(c) <
+            state.callLog.findIndex((x) =>
+              x.startsWith('setDoc:personal_accuracy_summaries/'),
+            ),
+      ),
+    ).toBe(false);
+
+    // Step 2: Add a new CPI (30m) evaluation -> recompute updates existing buckets and creates new CPI/30m buckets
+    await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-cpi-headline__2026-11',
+      releaseId: 'usd-cpi-headline__2026-11',
+      horizon: '30m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-cpi-headline__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 45 * 60_000,
+      confirmWrite: true,
+    });
+
+    state.callLog = [];
+    const run2 = await recomputePersonalAccuracySummaries({ confirmWrite: true });
+    expect(run2.ok).toBe(true);
+    if (!run2.ok) return;
+
+    const allUsdEcon = run2.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__ALL_USD__economic_forecast',
+    );
+    const nfpEcon = run2.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__usd-nfp__economic_forecast',
+    );
+    const cpiEcon = run2.summaries.find(
+      (s) =>
+        s.summaryId ===
+        'personal__researcher_a__usd-cpi-headline__economic_forecast',
+    );
+    const allUsd30m = run2.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__ALL_USD__usd_reaction__30m',
+    );
+
+    expect(allUsdEcon?.operation).toBe('updated');
+    expect(allUsdEcon?.document.totalEvaluated).toBe(2);
+    expect(nfpEcon?.operation).toBe('updated');
+    expect(cpiEcon?.operation).toBe('created');
+    expect(allUsd30m?.operation).toBe('created');
+    expect(
+      state.callLog.filter((c) => c === 'getDocsFromServer:personal_accuracy_summaries'),
+    ).toHaveLength(1);
+    expect(
+      state.callLog.some((c) =>
+        c.startsWith('setDoc:personal_accuracy_summaries/personal__researcher_a__usd-cpi-headline__economic_forecast'),
+      ),
+    ).toBe(true);
+    expect(
+      state.callLog.some((c) =>
+        c.startsWith('updateDoc:personal_accuracy_summaries/personal__researcher_a__ALL_USD__economic_forecast'),
+      ),
+    ).toBe(true);
+
+    // Step 3: If initial personal_accuracy_summaries list query fails, abort before any setDoc/updateDoc writes
+    const setCallsBeforeAbort = mockSetDoc.mock.calls.length;
+    const updateCallsBeforeAbort = mockUpdateDoc.mock.calls.length;
+    const origGetDocsImpl = mockGetDocsFromServer.getMockImplementation();
+    let getDocsCount = 0;
+    mockGetDocsFromServer.mockImplementation(async (q: MockQueryRef) => {
+      getDocsCount += 1;
+      if (
+        getDocsCount === 2 &&
+        q.collectionPath === 'personal_accuracy_summaries'
+      ) {
+        const permErr = new Error('Missing or insufficient permissions.');
+        (permErr as Error & { code: string }).code = 'permission-denied';
+        throw permErr;
+      }
+      if (origGetDocsImpl) {
+        return origGetDocsImpl(q);
+      }
+      return { docs: [] };
+    });
+
+    const abortedRun = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+    });
+    expect(abortedRun.ok).toBe(false);
+    if (!abortedRun.ok) {
+      expect(abortedRun.committed).toBe(false);
+      expect(abortedRun.partialSuccess).toBe(false);
+      expect(abortedRun.reason).toBe('permission_denied');
+      expect(abortedRun.committedCount).toBe(0);
+    }
+    expect(mockSetDoc).toHaveBeenCalledTimes(setCallsBeforeAbort);
+    expect(mockUpdateDoc).toHaveBeenCalledTimes(updateCallsBeforeAbort);
+  });
+
+  it('uses ownerUid queries for personal forecast and personal snapshot reference reads without exposing foreign or missing docs', async () => {
+    setResearcherUser('researcher_b', true);
+
+    // 1. Missing personal forecast returns not_found without pre_release_forecasts getDocFromServer or setDoc
+    state.callLog = [];
+    vi.clearAllMocks();
+    const missingForecast = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_b__usd-nfp__2099-01',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(missingForecast.ok).toBe(false);
+    if (!missingForecast.ok) {
+      expect(missingForecast.committed).toBe(false);
+      expect(missingForecast.reason).toBe('not_found');
+    }
+    expect(state.callLog).toEqual(['getDocsFromServer:pre_release_forecasts']);
+    expect(mockSetDoc).not.toHaveBeenCalled();
+
+    // 2. Foreign forecast returns not_found without getDocFromServer; forged ownerUid triggers ownership_mismatch
+    state.callLog = [];
+    vi.clearAllMocks();
+    const foreignForecast = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(foreignForecast.ok).toBe(false);
+    if (!foreignForecast.ok) {
+      expect(foreignForecast.committed).toBe(false);
+      expect(foreignForecast.reason).toBe('not_found');
+    }
+    expect(
+      state.callLog.some((c) => c.startsWith('getDocFromServer:pre_release_forecasts/')),
+    ).toBe(false);
+    expect(mockSetDoc).not.toHaveBeenCalled();
+
+    state.nextGetDocsOverride = (col) =>
+      col === 'pre_release_forecasts'
+        ? [
+            {
+              id: 'researcher_a__usd-nfp__2026-11',
+              data: () => ({
+                ...docs.get('pre_release_forecasts/researcher_a__usd-nfp__2026-11')!,
+              }),
+            },
+          ]
+        : null;
+    const forgedForecast = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    state.nextGetDocsOverride = null;
+    expect(forgedForecast.ok).toBe(false);
+    if (!forgedForecast.ok) {
+      expect(forgedForecast.reason).toBe('ownership_mismatch');
+    }
+    expect(mockSetDoc).not.toHaveBeenCalled();
+
+    // 3. Missing or foreign personal snapshot returns snapshot_not_found without personal_market_snapshots getDocFromServer or setDoc
+    setResearcherUser('researcher_a', true);
+    state.callLog = [];
+    vi.clearAllMocks();
+    const missingPersonalSnap = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2099-01__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(missingPersonalSnap.ok).toBe(false);
+    if (!missingPersonalSnap.ok) {
+      expect(missingPersonalSnap.committed).toBe(false);
+      expect(missingPersonalSnap.reason).toBe('snapshot_not_found');
+    }
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      'getDocFromServer:economic_releases/usd-nfp__2026-11',
+      'getDocsFromServer:personal_market_snapshots',
+    ]);
+    expect(mockSetDoc).not.toHaveBeenCalled();
+
+    // Foreign personal snapshot belonging to researcher_b is excluded cleanly with snapshot_not_found
+    docs.set('personal_market_snapshots/researcher_b__usd-nfp__2026-11__GBPUSD', {
+      ...docs.get('personal_market_snapshots/researcher_a__usd-nfp__2026-11__EURUSD')!,
+      id: 'researcher_b__usd-nfp__2026-11__GBPUSD',
+      ownerUid: 'researcher_b',
+      pairSymbol: 'GBPUSD',
+    });
+    state.callLog = [];
+    vi.clearAllMocks();
+    const foreignPersonalSnap = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_b__usd-nfp__2026-11__GBPUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(foreignPersonalSnap.ok).toBe(false);
+    if (!foreignPersonalSnap.ok) {
+      expect(foreignPersonalSnap.committed).toBe(false);
+      expect(foreignPersonalSnap.reason).toBe('snapshot_not_found');
+    }
+    expect(
+      state.callLog.some((c) =>
+        c.startsWith('getDocFromServer:personal_market_snapshots/'),
+      ),
+    ).toBe(false);
+    expect(mockSetDoc).not.toHaveBeenCalled();
+
+    // Defense-in-depth: forged ownerUid on personal snapshot query is rejected with ownership_mismatch
+    state.nextGetDocsOverride = (col) =>
+      col === 'personal_market_snapshots'
+        ? [
+            {
+              id: 'researcher_b__usd-nfp__2026-11__GBPUSD',
+              data: () => ({
+                ...docs.get(
+                  'personal_market_snapshots/researcher_b__usd-nfp__2026-11__GBPUSD',
+                )!,
+              }),
+            },
+          ]
+        : null;
+    const forgedPersonalSnap = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_b__usd-nfp__2026-11__GBPUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    state.nextGetDocsOverride = null;
+    expect(forgedPersonalSnap.ok).toBe(false);
+    if (!forgedPersonalSnap.ok) {
+      expect(forgedPersonalSnap.reason).toBe('ownership_mismatch');
+    }
+    expect(mockSetDoc).not.toHaveBeenCalled();
+
+    // 4. Shared snapshot reference read still uses getDocFromServer and returns snapshot_not_found when missing
+    state.callLog = [];
+    vi.clearAllMocks();
+    const missingSharedSnap = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-nfp__2099-01__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(missingSharedSnap.ok).toBe(false);
+    if (!missingSharedSnap.ok) {
+      expect(missingSharedSnap.reason).toBe('snapshot_not_found');
+    }
+    expect(state.callLog).toEqual([
+      'getDocsFromServer:pre_release_forecasts',
+      'getDocFromServer:economic_releases/usd-nfp__2026-11',
+      'getDocFromServer:shared_market_snapshots/usd-nfp__2099-01__DXY',
+    ]);
   });
 });

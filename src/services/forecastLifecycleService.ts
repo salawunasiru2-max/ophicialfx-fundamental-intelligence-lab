@@ -738,8 +738,13 @@ export async function createForecastDraft(
 
   let linkedReleaseSnapshot: ScheduledReleaseWindowSnapshot | null = null;
   try {
-    const existingSnap = await getDocFromServer(forecastRef);
-    if (existingSnap.exists()) {
+    const existingForecastsSnap = await getDocsFromServer(
+      query(
+        collection(services.db, PRE_RELEASE_FORECASTS_COLLECTION),
+        where('ownerUid', '==', ownerUid),
+      ),
+    );
+    if (existingForecastsSnap.docs.some((d) => d.id === forecastId)) {
       return lifecycleFailure(
         'duplicate_forecast',
         `Forecast "${forecastId}" already exists; edit the existing draft instead of overwriting.`,
@@ -969,13 +974,19 @@ export async function createLockedForecast(
 
   let releaseSnapshot: ScheduledReleaseWindowSnapshot;
   try {
-    const [existingSnap, indicatorSnap, releaseSnap] = await Promise.all([
-      getDocFromServer(forecastRef),
-      getDocFromServer(indicatorRef),
-      getDocFromServer(releaseRef),
-    ]);
+    const [existingForecastsSnap, indicatorSnap, releaseSnap] =
+      await Promise.all([
+        getDocsFromServer(
+          query(
+            collection(services.db, PRE_RELEASE_FORECASTS_COLLECTION),
+            where('ownerUid', '==', ownerUid),
+          ),
+        ),
+        getDocFromServer(indicatorRef),
+        getDocFromServer(releaseRef),
+      ]);
 
-    if (existingSnap.exists()) {
+    if (existingForecastsSnap.docs.some((d) => d.id === forecastId)) {
       return lifecycleFailure(
         'duplicate_forecast',
         `Forecast "${forecastId}" already exists; duplicates cannot be overwritten.`,
@@ -1170,11 +1181,18 @@ export async function updateForecastDraft(
     PRE_RELEASE_FORECASTS_COLLECTION,
     input.forecastId,
   );
+  const ownerForecastsQuery = query(
+    collection(services.db, PRE_RELEASE_FORECASTS_COLLECTION),
+    where('ownerUid', '==', ownerUid),
+  );
 
   let existingSnapshot: ExistingForecastSnapshot;
   try {
-    const serverSnap = await getDocFromServer(forecastRef);
-    if (!serverSnap.exists()) {
+    const ownerForecastsSnap = await getDocsFromServer(ownerForecastsQuery);
+    const matchedDoc = ownerForecastsSnap.docs.find(
+      (d) => d.id === input.forecastId,
+    );
+    if (!matchedDoc) {
       return lifecycleFailure(
         'not_found',
         `Forecast "${input.forecastId}" does not exist on the server.`,
@@ -1183,7 +1201,7 @@ export async function updateForecastDraft(
     }
 
     const parsed = toExistingForecastSnapshot(
-      serverSnap.data() as Record<string, unknown>,
+      matchedDoc.data() as Record<string, unknown>,
       input.forecastId,
     );
     if (!parsed) {
@@ -1359,6 +1377,10 @@ export async function linkForecastToScheduledRelease(
     PRE_RELEASE_FORECASTS_COLLECTION,
     input.forecastId,
   );
+  const ownerForecastsQuery = query(
+    collection(services.db, PRE_RELEASE_FORECASTS_COLLECTION),
+    where('ownerUid', '==', ownerUid),
+  );
   const releaseRef = doc(
     services.db,
     ECONOMIC_RELEASES_COLLECTION,
@@ -1368,12 +1390,15 @@ export async function linkForecastToScheduledRelease(
   let existingSnapshot: ExistingForecastSnapshot;
   let releaseSnapshot: ScheduledReleaseWindowSnapshot;
   try {
-    const [forecastSnap, releaseSnap] = await Promise.all([
-      getDocFromServer(forecastRef),
+    const [ownerForecastsSnap, releaseSnap] = await Promise.all([
+      getDocsFromServer(ownerForecastsQuery),
       getDocFromServer(releaseRef),
     ]);
 
-    if (!forecastSnap.exists()) {
+    const matchedForecastDoc = ownerForecastsSnap.docs.find(
+      (d) => d.id === input.forecastId,
+    );
+    if (!matchedForecastDoc) {
       return lifecycleFailure(
         'not_found',
         `Forecast "${input.forecastId}" does not exist on the server.`,
@@ -1382,7 +1407,7 @@ export async function linkForecastToScheduledRelease(
     }
 
     const parsedForecast = toExistingForecastSnapshot(
-      forecastSnap.data() as Record<string, unknown>,
+      matchedForecastDoc.data() as Record<string, unknown>,
       input.forecastId,
     );
     if (!parsedForecast) {
@@ -1579,11 +1604,18 @@ export async function lockPreReleaseForecast(
     PRE_RELEASE_FORECASTS_COLLECTION,
     input.forecastId,
   );
+  const ownerForecastsQuery = query(
+    collection(services.db, PRE_RELEASE_FORECASTS_COLLECTION),
+    where('ownerUid', '==', ownerUid),
+  );
 
   let existingSnapshot: ExistingForecastSnapshot;
   try {
-    const serverSnap = await getDocFromServer(forecastRef);
-    if (!serverSnap.exists()) {
+    const ownerForecastsSnap = await getDocsFromServer(ownerForecastsQuery);
+    const matchedDoc = ownerForecastsSnap.docs.find(
+      (d) => d.id === input.forecastId,
+    );
+    if (!matchedDoc) {
       return lifecycleFailure(
         'not_found',
         `Forecast "${input.forecastId}" does not exist on the server.`,
@@ -1592,7 +1624,7 @@ export async function lockPreReleaseForecast(
     }
 
     const parsed = toExistingForecastSnapshot(
-      serverSnap.data() as Record<string, unknown>,
+      matchedDoc.data() as Record<string, unknown>,
       input.forecastId,
     );
     if (!parsed) {
@@ -1832,12 +1864,19 @@ export async function deleteForecastDraft(
     PRE_RELEASE_FORECASTS_COLLECTION,
     input.forecastId,
   );
+  const ownerForecastsQuery = query(
+    collection(services.db, PRE_RELEASE_FORECASTS_COLLECTION),
+    where('ownerUid', '==', ownerUid),
+  );
   const docPath = `${PRE_RELEASE_FORECASTS_COLLECTION}/${input.forecastId}`;
 
   let existingSnapshot: ExistingForecastSnapshot;
   try {
-    const serverSnap = await getDocFromServer(forecastRef);
-    if (!serverSnap.exists()) {
+    const ownerForecastsSnap = await getDocsFromServer(ownerForecastsQuery);
+    const matchedDoc = ownerForecastsSnap.docs.find(
+      (d) => d.id === input.forecastId,
+    );
+    if (!matchedDoc) {
       return lifecycleFailure(
         'not_found',
         `Forecast "${input.forecastId}" does not exist on the server.`,
@@ -1846,7 +1885,7 @@ export async function deleteForecastDraft(
     }
 
     const parsed = toExistingForecastSnapshot(
-      serverSnap.data() as Record<string, unknown>,
+      matchedDoc.data() as Record<string, unknown>,
       input.forecastId,
     );
     if (!parsed) {
@@ -1895,8 +1934,8 @@ export async function deleteForecastDraft(
   }
 
   try {
-    const readbackSnap = await getDocFromServer(forecastRef);
-    if (readbackSnap.exists()) {
+    const verifySnap = await getDocsFromServer(ownerForecastsQuery);
+    if (verifySnap.docs.some((d) => d.id === input.forecastId)) {
       return lifecycleFailure(
         'verification_failed',
         `Server readback detected that draft "${input.forecastId}" still exists after deletion.`,
