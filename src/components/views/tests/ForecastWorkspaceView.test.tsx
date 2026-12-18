@@ -2087,10 +2087,10 @@ describe('ForecastWorkspaceView (Stage D2)', () => {
       name: `Snapshot ${personalSnap.id}`,
     });
     await user.click(
-      within(card).getByRole('button', { name: /Backfill Null Slots/i }),
+      within(card).getByRole('button', { name: /Backfill Awaiting Slots/i }),
     );
     await user.type(
-      within(card).getByLabelText(/\+15m Horizon \(Currently null\)/i),
+      within(card).getByLabelText(/\+15m Horizon \(Awaiting\)/i),
       '104.5',
     );
 
@@ -2184,7 +2184,7 @@ describe('ForecastWorkspaceView (Stage D2)', () => {
       screen.getByText(/Admin Verified Accuracy Summaries \(Official Read-Only\)/i),
     ).toBeInTheDocument();
     expect(screen.getByText('50%')).toBeInTheDocument();
-    expect(screen.getByText('null (N/A)')).toBeInTheDocument();
+    expect(screen.getByText('N/A')).toBeInTheDocument();
 
     // Persist personal evaluation
     hoisted.mockEvaluateAndPersistPersonalForecast.mockResolvedValueOnce({

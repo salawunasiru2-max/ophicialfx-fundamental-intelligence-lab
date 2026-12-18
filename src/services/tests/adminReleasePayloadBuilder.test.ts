@@ -9,6 +9,7 @@ import {
   buildScheduledReleasePayload,
   ECONOMIC_RELEASE_SCHEMA_FIELDS,
   INITIAL_PUBLICATION_MUTATED_FIELDS,
+  LEGACY_COMPATIBLE_RELEASE_UNIT_LABELS,
   MISSING_TRANSITION_MUTATED_FIELDS,
   RELEASE_REVISION_SCHEMA_FIELDS,
   REVISION_PARENT_MUTATED_FIELDS,
@@ -98,7 +99,7 @@ describe('adminReleasePayloadBuilder', () => {
         '2026-07-15T12:30:00.000Z',
       );
       expect(edtRes.data.payload.indicatorCode).toBe('CPI-CORE');
-      expect(edtRes.data.payload.unitLabel).toBe('Index / % Change (MoM, YoY)');
+      expect(edtRes.data.payload.unitLabel).toBe('Derived MoM % Change (SA)');
     });
 
     it('rejects DST spring-forward gaps and un-disambiguated fall-back ambiguous times', () => {
@@ -226,7 +227,7 @@ describe('adminReleasePayloadBuilder', () => {
       scheduledReleaseUtcMs: Date.UTC(2026, 10, 13, 13, 30, 0),
       actualValue: null,
       revisionNumber: 0,
-      unitLabel: 'Index / % Change (MoM, YoY)',
+      unitLabel: 'Derived MoM % Change (SA)',
       releaseStatus: 'scheduled',
     };
 
@@ -268,7 +269,7 @@ describe('adminReleasePayloadBuilder', () => {
       scheduledReleaseUtcMs: Date.UTC(2026, 9, 14, 12, 30, 0),
       actualValue: 0.2,
       revisionNumber: 0,
-      unitLabel: 'Index / % Change (MoM, YoY)',
+      unitLabel: 'Derived MoM % Change (SA)',
       releaseStatus: 'released',
     };
 
@@ -362,6 +363,269 @@ describe('adminReleasePayloadBuilder', () => {
         ['scheduledReleaseUtc'],
       );
       expect(guardCheck.ok).toBe(false);
+    });
+  });
+
+  describe('JOLTS legacy unitLabel compatibility and revision safety', () => {
+    const legacyHiresScheduled: ExistingReleaseSnapshot = {
+      id: 'usd-jolts-hires__2026-08',
+      indicatorId: 'usd-jolts-hires',
+      indicatorCode: 'JOLTS-HIRES',
+      referencePeriod: '2026-08',
+      scheduledReleaseUtcMs: Date.UTC(2026, 9, 6, 14, 0, 0),
+      actualValue: null,
+      revisionNumber: 0,
+      unitLabel: 'Millions of Hires / Rate (%)',
+      releaseStatus: 'scheduled',
+    };
+
+    const legacyQuitsScheduled: ExistingReleaseSnapshot = {
+      id: 'usd-jolts-quits__2026-08',
+      indicatorId: 'usd-jolts-quits',
+      indicatorCode: 'JOLTS-QUITS',
+      referencePeriod: '2026-08',
+      scheduledReleaseUtcMs: Date.UTC(2026, 9, 6, 14, 0, 0),
+      actualValue: null,
+      revisionNumber: 0,
+      unitLabel: 'Millions of Quits / Rate (%)',
+      releaseStatus: 'scheduled',
+    };
+
+    it('exposes the exact frozen legacy unitLabel allowlist for JOLTS Hires and Quits', () => {
+      expect(Object.isFrozen(LEGACY_COMPATIBLE_RELEASE_UNIT_LABELS)).toBe(true);
+      expect(LEGACY_COMPATIBLE_RELEASE_UNIT_LABELS).toEqual({
+        'usd-jolts-hires': 'Millions of Hires / Rate (%)',
+        'usd-jolts-quits': 'Millions of Quits / Rate (%)',
+      });
+    });
+
+    it('always uses current canonical unitLabels when building new scheduled JOLTS releases', () => {
+      const hiresSchedule = buildScheduledReleasePayload({
+        indicatorId: 'usd-jolts-hires',
+        referencePeriod: '2026-10',
+        easternReleaseTime: '2026-12-01 10:00',
+      });
+      expect(hiresSchedule.ok).toBe(true);
+      if (hiresSchedule.ok) {
+        expect(hiresSchedule.data.payload.unitLabel).toBe('Millions of Hires');
+      }
+
+      const quitsSchedule = buildScheduledReleasePayload({
+        indicatorId: 'usd-jolts-quits',
+        referencePeriod: '2026-10',
+        easternReleaseTime: '2026-12-01 10:00',
+      });
+      expect(quitsSchedule.ok).toBe(true);
+      if (quitsSchedule.ok) {
+        expect(quitsSchedule.data.payload.unitLabel).toBe('Millions of Quits');
+      }
+    });
+
+    it('allows initial publication and missing-release transitions for exact legacy JOLTS Hires and Quits labels without mutating unitLabel or rescaling values', () => {
+      const hiresPublish = buildInitialPublicationPayload(legacyHiresScheduled, {
+        actualValue: 5.312,
+        sourcePublishedUtcMs: Date.UTC(2026, 9, 6, 14, 0, 1),
+        collectedUtcMs: Date.UTC(2026, 9, 6, 14, 1, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+      });
+      expect(hiresPublish.ok).toBe(true);
+      if (hiresPublish.ok) {
+        expect(hiresPublish.data.patch.actualValue).toBe(5.312);
+        expect(hiresPublish.data.patch.releaseStatus).toBe('released');
+        expect(hiresPublish.data.patch).not.toHaveProperty('unitLabel');
+      }
+
+      const quitsMissingPublish = buildInitialPublicationPayload(
+        {
+          ...legacyQuitsScheduled,
+          releaseStatus: 'missing',
+        },
+        {
+          actualValue: 3.189,
+          sourcePublishedUtcMs: Date.UTC(2026, 9, 6, 14, 10, 0),
+          collectedUtcMs: Date.UTC(2026, 9, 6, 14, 12, 0),
+          sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+        },
+      );
+      expect(quitsMissingPublish.ok).toBe(true);
+      if (quitsMissingPublish.ok) {
+        expect(quitsMissingPublish.data.patch.actualValue).toBe(3.189);
+        expect(quitsMissingPublish.data.patch).not.toHaveProperty('unitLabel');
+      }
+
+      const hiresMissing = buildMissingReleasePayload(legacyHiresScheduled, {
+        collectedUtcMs: Date.UTC(2026, 9, 6, 14, 30, 0),
+      });
+      expect(hiresMissing.ok).toBe(true);
+      if (hiresMissing.ok) {
+        expect(hiresMissing.data.patch.releaseStatus).toBe('missing');
+        expect(hiresMissing.data.patch).not.toHaveProperty('unitLabel');
+        expect(hiresMissing.data.patch).not.toHaveProperty('actualValue');
+      }
+
+      const quitsMissing = buildMissingReleasePayload(legacyQuitsScheduled, {
+        collectedUtcMs: Date.UTC(2026, 9, 6, 14, 30, 0),
+      });
+      expect(quitsMissing.ok).toBe(true);
+    });
+
+    it('fails closed on official revisions of legacy-labelled JOLTS records and leaves existing actualValue untouched', () => {
+      const legacyHiresReleased: ExistingReleaseSnapshot = {
+        ...legacyHiresScheduled,
+        releaseStatus: 'released',
+        actualValue: 3.5,
+      };
+      const hiresRevAttempt = buildOfficialRevisionPayloads(legacyHiresReleased, {
+        newValue: 5.4,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 3, 14, 0, 0),
+        collectedUtcMs: Date.UTC(2026, 10, 3, 14, 5, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+        revisionNote: 'Attempt revision before legacy value verification',
+      });
+      expect(hiresRevAttempt.ok).toBe(false);
+      if (!hiresRevAttempt.ok) {
+        expect(hiresRevAttempt.error.code).toBe('INVALID_INDICATOR_METADATA');
+        expect(hiresRevAttempt.error.message).toContain('verify');
+      }
+      expect(legacyHiresReleased.actualValue).toBe(3.5);
+
+      const legacyQuitsRevised: ExistingReleaseSnapshot = {
+        ...legacyQuitsScheduled,
+        releaseStatus: 'revised',
+        revisionNumber: 1,
+        actualValue: 2.1,
+      };
+      const quitsRevAttempt = buildOfficialRevisionPayloads(legacyQuitsRevised, {
+        newValue: 3.3,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 3, 14, 0, 0),
+        collectedUtcMs: Date.UTC(2026, 10, 3, 14, 5, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+      });
+      expect(quitsRevAttempt.ok).toBe(false);
+      if (!quitsRevAttempt.ok) {
+        expect(quitsRevAttempt.error.code).toBe('INVALID_INDICATOR_METADATA');
+      }
+      expect(legacyQuitsRevised.actualValue).toBe(2.1);
+
+      // Canonical-labelled JOLTS records remain revisable and preserve historical actualValue verbatim
+      const canonicalHiresReleased: ExistingReleaseSnapshot = {
+        ...legacyHiresScheduled,
+        unitLabel: 'Millions of Hires',
+        releaseStatus: 'released',
+        actualValue: 5.25,
+      };
+      const canonicalRev = buildOfficialRevisionPayloads(canonicalHiresReleased, {
+        newValue: 5.41,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 3, 14, 0, 0),
+        collectedUtcMs: Date.UTC(2026, 10, 3, 14, 5, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+      });
+      expect(canonicalRev.ok).toBe(true);
+      if (canonicalRev.ok) {
+        expect(canonicalRev.data.parentPatch.revisedFromValue).toBe(5.25);
+        expect(canonicalRev.data.revisionPayload.previousValue).toBe(5.25);
+        expect(canonicalRev.data.revisionPayload.newValue).toBe(5.41);
+      }
+    });
+
+    it('rejects incorrect, swapped, and unrelated legacy unitLabels as well as indicatorCode mismatches', () => {
+      const swappedHires = buildInitialPublicationPayload(
+        {
+          ...legacyHiresScheduled,
+          unitLabel: 'Millions of Quits / Rate (%)',
+        },
+        {
+          actualValue: 5.3,
+          sourcePublishedUtcMs: Date.UTC(2026, 9, 6, 14, 0, 1),
+          collectedUtcMs: Date.UTC(2026, 9, 6, 14, 1, 0),
+          sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+        },
+      );
+      expect(swappedHires.ok).toBe(false);
+      if (!swappedHires.ok) {
+        expect(swappedHires.error.code).toBe('INVALID_INDICATOR_METADATA');
+      }
+
+      const arbitraryHires = buildInitialPublicationPayload(
+        {
+          ...legacyHiresScheduled,
+          unitLabel: 'Thousands of Hires',
+        },
+        {
+          actualValue: 5.3,
+          sourcePublishedUtcMs: Date.UTC(2026, 9, 6, 14, 0, 1),
+          collectedUtcMs: Date.UTC(2026, 9, 6, 14, 1, 0),
+          sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+        },
+      );
+      expect(arbitraryHires.ok).toBe(false);
+      if (!arbitraryHires.ok) {
+        expect(arbitraryHires.error.code).toBe('INVALID_INDICATOR_METADATA');
+      }
+
+      const unrelatedJoltsOpen = buildInitialPublicationPayload(
+        {
+          id: 'usd-jolts-open__2026-08',
+          indicatorId: 'usd-jolts-open',
+          indicatorCode: 'JOLTS-OPEN',
+          referencePeriod: '2026-08',
+          scheduledReleaseUtcMs: Date.UTC(2026, 9, 6, 14, 0, 0),
+          actualValue: null,
+          revisionNumber: 0,
+          unitLabel: 'Millions of Hires / Rate (%)',
+          releaseStatus: 'scheduled',
+        },
+        {
+          actualValue: 7.9,
+          sourcePublishedUtcMs: Date.UTC(2026, 9, 6, 14, 0, 1),
+          collectedUtcMs: Date.UTC(2026, 9, 6, 14, 1, 0),
+          sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+        },
+      );
+      expect(unrelatedJoltsOpen.ok).toBe(false);
+      if (!unrelatedJoltsOpen.ok) {
+        expect(unrelatedJoltsOpen.error.code).toBe('INVALID_INDICATOR_METADATA');
+      }
+
+      const unrelatedNfp = buildMissingReleasePayload(
+        {
+          id: 'usd-nfp__2026-10',
+          indicatorId: 'usd-nfp',
+          indicatorCode: 'NFP',
+          referencePeriod: '2026-10',
+          scheduledReleaseUtcMs: Date.UTC(2026, 10, 6, 13, 30, 0),
+          actualValue: null,
+          revisionNumber: 0,
+          unitLabel: 'Millions of Quits / Rate (%)',
+          releaseStatus: 'scheduled',
+        },
+        {
+          collectedUtcMs: Date.UTC(2026, 10, 6, 13, 45, 0),
+        },
+      );
+      expect(unrelatedNfp.ok).toBe(false);
+      if (!unrelatedNfp.ok) {
+        expect(unrelatedNfp.error.code).toBe('INVALID_INDICATOR_METADATA');
+      }
+
+      const codeMismatchWithLegacyLabel = buildInitialPublicationPayload(
+        {
+          ...legacyHiresScheduled,
+          indicatorCode: 'JOLTS-QUITS',
+        },
+        {
+          actualValue: 5.3,
+          sourcePublishedUtcMs: Date.UTC(2026, 9, 6, 14, 0, 1),
+          collectedUtcMs: Date.UTC(2026, 9, 6, 14, 1, 0),
+          sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+        },
+      );
+      expect(codeMismatchWithLegacyLabel.ok).toBe(false);
+      if (!codeMismatchWithLegacyLabel.ok) {
+        expect(codeMismatchWithLegacyLabel.error.code).toBe(
+          'INVALID_INDICATOR_METADATA',
+        );
+      }
     });
   });
 });

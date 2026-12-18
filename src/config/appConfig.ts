@@ -12,42 +12,43 @@ export const APP_CONFIG = {
   brandName: 'OPHICIALFX',
   labSubtitle: 'Fundamental Intelligence Lab',
   coverageScope: 'USD Macroeconomic Research & Pre-Release Forecasting',
-  currentStage: 'Stage 1 — Core Foundation',
+  currentStage: 'Operational Platform',
   apiBasePath: '/api',
 } as const;
 
 export const STAGE_ROADMAP: StageMilestone[] = [
   {
     stageNumber: 'Stage 1',
-    title: 'Application Shell & Architecture Foundation',
-    state: 'Active Foundation',
+    title: 'Application Shell, Auth & Firestore Persistence',
+    state: 'Completed',
     scopeSummary:
-      'Responsive desktop and mobile layout, USD indicator schema registry, clean service contracts, and strict client/server secret boundaries.',
-    dependenciesNote: 'React 19, TypeScript, Tailwind CSS v4, Lucide Icons',
+      'Responsive desktop and mobile layout, canonical USD indicator schema registry, Google authentication, Cloud Firestore persistence, and verified admin access controls.',
+    dependenciesNote: 'React 19, TypeScript, Tailwind CSS v4, Firebase Auth & Firestore',
   },
   {
     stageNumber: 'Stage 2',
-    title: 'Free-Tier Data Ingestion & Persistence',
-    state: 'Deferred',
+    title: 'Official Data Readers & Release Management',
+    state: 'Completed',
     scopeSummary:
-      'Server-side proxies for free public economic APIs (e.g., FRED, BLS, BEA) and zero-cost persistence with response caching.',
-    dependenciesNote: 'Not connected in Stage 1 per scope rules',
+      'On-demand browser readers for public BLS API v1, BEA NIPA snapshots, and NY Fed EFFR endpoints alongside admin release scheduling, publication, and revision workflows.',
+    dependenciesNote:
+      'Public BLS, BEA & NY Fed CORS endpoints; manual entry for restricted feeds',
   },
   {
     stageNumber: 'Stage 3',
-    title: 'Pre-Release Forecasting Engine',
-    state: 'Planned',
+    title: 'Pre-Release Forecasting & Deterministic Evaluation',
+    state: 'Active',
     scopeSummary:
-      'Structured pre-release model inputs, scenario bands, and release-day verification logs driven by stored historical series.',
-    dependenciesNote: 'No calculations implemented in Stage 1',
+      'Owner-isolated pre-release forecast drafting and locking, research evidence logs, market reaction snapshots, deterministic outcome scoring, and accuracy summaries.',
+    dependenciesNote: 'Firestore security rules & deterministic scoring engine active',
   },
   {
     stageNumber: 'Stage 4',
     title: 'AI Research Synthesis',
     state: 'Planned',
     scopeSummary:
-      'Server-side research brief generation using free-tier AI quotas strictly behind authenticated /api/* endpoints.',
-    dependenciesNote: 'Strictly server-side in future stages',
+      'Server-side research brief generation using free-tier AI quotas strictly behind authenticated /api/* endpoints (not yet implemented).',
+    dependenciesNote: 'Unimplemented · Reserved for future server-side /api/* stage',
   },
 ];
 
@@ -56,7 +57,7 @@ export const ARCHITECTURE_LAYERS: ArchitectureLayer[] = [
     id: 'presentation',
     layerName: 'Presentation & Responsive Views',
     responsibility:
-      'Desktop sidebar and mobile drawer navigation, accessible data grids, and clean empty-state workflows.',
+      'Desktop sidebar and mobile drawer navigation, accessible data grids, and forecasting, release, and evaluation workflows.',
     directoryPath: 'src/components/',
     secretBoundary: 'Public Client Bundle',
   },
@@ -70,18 +71,18 @@ export const ARCHITECTURE_LAYERS: ArchitectureLayer[] = [
   },
   {
     id: 'services',
-    layerName: 'Service Adapter Interfaces',
+    layerName: 'Service Adapters & Deterministic Engines',
     responsibility:
-      'Decoupled repository and gateway contracts allowing future databases and APIs to swap in without rewriting UI components.',
+      'Decoupled Firebase repositories, public official-feed readers, payload builders, and deterministic forecast scoring engines.',
     directoryPath: 'src/services/',
     secretBoundary: 'Public Client Bundle',
   },
   {
     id: 'proxy',
-    layerName: 'Future Server API & Secret Proxy',
+    layerName: 'Optional Future Server API & Secret Proxy',
     responsibility:
-      'Express /api/* endpoints holding API keys and database connections exclusively inside server process.env.',
-    directoryPath: 'server.ts (Future Stage 2+)',
+      'Optional Express /api/* boundary reserved for future server-side AI synthesis or key-gated services; currently unused while active workflows run via Firebase Auth/Firestore and public CORS readers.',
+    directoryPath: 'server.ts (Optional / Currently Unused)',
     secretBoundary: 'Server Proxy Boundary (/api/*)',
   },
 ];
@@ -97,22 +98,22 @@ export const FREE_TIER_GUARDRAILS: FreeTierGuardrail[] = [
   {
     id: 'macro-feeds',
     domain: 'Official USD Economic Data',
-    selectedFreeOption: 'Public Government APIs (FRED, BLS, BEA, Census)',
+    selectedFreeOption: 'Public Official Readers (BLS, BEA Snapshots, NY Fed EFFR)',
     quotaStrategy:
-      'Cache official releases on the server between scheduled release windows to minimize upstream requests.',
+      'Manual on-demand browser reads with session caching respect public rate limits; restricted or non-CORS series use verified manual entry.',
   },
   {
     id: 'persistence',
     domain: 'Research & Forecast Storage',
-    selectedFreeOption: 'Free-Tier Database (Deferred to Stage 2)',
+    selectedFreeOption: 'Cloud Firestore (Active Free Tier)',
     quotaStrategy:
-      'Read-through caching and compact normalized records prevent exceeding free storage and read/write quotas.',
+      'Compact normalized records, manual refresh controls, and security-rule boundaries prevent exceeding free storage and read/write quotas.',
   },
   {
     id: 'ai-research',
     domain: 'AI Research Summaries',
-    selectedFreeOption: 'Google AI Studio Free Tier (Deferred to Stage 4)',
+    selectedFreeOption: 'Google AI Studio Free Tier (Planned / Unimplemented)',
     quotaStrategy:
-      'Server-side rate limiting and on-demand synthesis only—never background polling.',
+      'Reserved for future server-side, on-demand synthesis only—not currently implemented.',
   },
 ];

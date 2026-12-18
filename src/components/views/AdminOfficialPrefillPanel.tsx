@@ -768,9 +768,10 @@ export function AdminOfficialPrefillPanel({
                       </p>
                     )}
                     <p className="text-neutral-600 dark:text-neutral-400">
-                      Unavailable / missing (`X` / null) observations are never
-                      converted to numeric `0` and never automatically marked
-                      missing.
+                      Unavailable / missing (<code className="font-mono">X</code>{' '}
+                      or empty) observations are never converted to numeric{' '}
+                      <code className="font-mono">0</code> and never automatically
+                      marked missing.
                     </p>
                   </div>
                 )}

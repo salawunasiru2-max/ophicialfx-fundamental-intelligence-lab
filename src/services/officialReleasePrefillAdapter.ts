@@ -248,7 +248,6 @@ const BLS_DIRECT_OR_JOLTS_SPEC: Readonly<
     {
       expectedSeriesId: string;
       cadence: 'Monthly' | 'Quarterly';
-      scaleFactor: number;
       adapterKind: 'bls_direct_reported' | 'bls_jolts_thousands_to_millions';
     }
   >
@@ -256,37 +255,31 @@ const BLS_DIRECT_OR_JOLTS_SPEC: Readonly<
   'usd-unrate': {
     expectedSeriesId: 'LNS14000000',
     cadence: 'Monthly',
-    scaleFactor: 1,
     adapterKind: 'bls_direct_reported',
   },
   'usd-civpart': {
     expectedSeriesId: 'LNS11300000',
     cadence: 'Monthly',
-    scaleFactor: 1,
     adapterKind: 'bls_direct_reported',
   },
   'usd-eci': {
     expectedSeriesId: 'CIS1010000000000Q',
     cadence: 'Quarterly',
-    scaleFactor: 1,
     adapterKind: 'bls_direct_reported',
   },
   'usd-jolts-open': {
     expectedSeriesId: 'JTS000000000000000JOL',
     cadence: 'Monthly',
-    scaleFactor: 0.001,
     adapterKind: 'bls_jolts_thousands_to_millions',
   },
   'usd-jolts-hires': {
     expectedSeriesId: 'JTS000000000000000HIL',
     cadence: 'Monthly',
-    scaleFactor: 0.001,
     adapterKind: 'bls_jolts_thousands_to_millions',
   },
   'usd-jolts-quits': {
     expectedSeriesId: 'JTS000000000000000QUL',
     cadence: 'Monthly',
-    scaleFactor: 0.001,
     adapterKind: 'bls_jolts_thousands_to_millions',
   },
 };
@@ -460,7 +453,7 @@ export function classifyIndicatorPrefillSupport(
       postEffectiveVerificationSource: null,
       officialReleaseUrl: mapping.officialReleaseUrl,
       rationale:
-        'ADP Research provides no free public browser API and ADPMNUSNERSA MoM parity remains pending verification.',
+        'ADP Research provides no free public browser API; ADP monthly methodology is verified, and ADP/FRED licensing, API-key, and browser CORS restrictions prevent automated browser ingestion (manual Admin entry required).',
     };
   }
 
@@ -1080,6 +1073,21 @@ export function adaptBlsDirectSeriesPrefill(
     };
   }
 
+  const scaleFactor = mapping.unitScaleFactor;
+  if (
+    typeof scaleFactor !== 'number' ||
+    !Number.isFinite(scaleFactor) ||
+    scaleFactor <= 0
+  ) {
+    return {
+      status: 'error',
+      canUseAsPublishCandidate: false,
+      indicatorId: input.indicatorId,
+      errorCode: 'INVALID_UNIT_SCALE_FACTOR',
+      message: `Indicator "${input.indicatorId}" has invalid or missing unitScaleFactor (${String(scaleFactor)}).`,
+    };
+  }
+
   if (input.officialSeriesId !== spec.expectedSeriesId) {
     return {
       status: 'error',
@@ -1237,7 +1245,7 @@ export function adaptBlsDirectSeriesPrefill(
   }
 
   const rawValue = normalizeNumericZero(selected.obs.rawValue);
-  const scaledValue = normalizeNumericZero(rawValue * spec.scaleFactor);
+  const scaledValue = normalizeNumericZero(rawValue * scaleFactor);
 
   const warnings: string[] = [];
   if (footnoteInfo.isPreliminary) {
@@ -1268,7 +1276,7 @@ export function adaptBlsDirectSeriesPrefill(
       officialSeriesId: spec.expectedSeriesId,
       rawUnit: selected.obs.unit,
       rawValue,
-      scaleFactorApplied: spec.scaleFactor,
+      scaleFactorApplied: scaleFactor,
       registryUnitLabel: def.unitLabel,
     },
   };

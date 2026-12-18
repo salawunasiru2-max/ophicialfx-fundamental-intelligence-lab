@@ -3,7 +3,6 @@ import { APP_CONFIG, STAGE_ROADMAP } from '../../config/appConfig';
 import { useAuth } from '../../contexts/AuthContext';
 import { USD_INDICATOR_REGISTRY } from '../../data/usdIndicatorRegistry';
 import type { WorkspaceSectionId } from '../../types/macro';
-import { AdminIndicatorSeedDryRunCard } from './AdminIndicatorSeedDryRunCard';
 import { BeaSnapshotPreviewCard } from './BeaSnapshotPreviewCard';
 import { BlsBrowserGetPreviewCard } from './BlsBrowserGetPreviewCard';
 import { BlsInflationPreviewCard } from './BlsInflationPreviewCard';
@@ -63,19 +62,19 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     : !isConfigured
       ? 'Firebase Web configuration is incomplete in this environment.'
       : !isAuthReady || adminStatus === 'loading'
-        ? 'Checking authentication session and reading /admins/{uid}...'
+        ? 'Checking authentication session and admin access status...'
         : adminStatus === 'admin'
-          ? 'Your account is authenticated, email-verified, and recognized via /admins/{uid}.'
+          ? 'Your account is authenticated, email-verified, and recognized with Admin access.'
           : adminStatus === 'missing'
-            ? 'Your account is authenticated and email-verified. No document was found at /admins/{uid}; standard researcher access applies.'
+            ? 'Your account is authenticated and email-verified. No Admin record is assigned to this account; standard researcher access applies.'
             : adminStatus === 'unverified'
-              ? 'Your account email is not verified. Firestore rules require a verified email before /admins/{uid} can be read.'
+              ? 'Your account email is not verified. Email verification is required before Admin access can be checked.'
               : adminStatus === 'permission_denied'
                 ? adminError ||
-                  'Permission denied when reading /admins/{uid}. Confirm Firestore rules are published and your email is verified.'
+                  'Permission denied while checking Admin access. Confirm Firestore rules are published and your email is verified.'
                 : adminStatus === 'error'
-                  ? adminError || 'Unable to read /admins/{uid} right now.'
-                  : 'Sign in with Google to verify your email status and check your admin record at /admins/{uid}.';
+                  ? adminError || 'Unable to verify Admin access right now.'
+                  : 'Sign in with Google to verify your email status and check whether your account has Admin access.';
 
   const noteToneClass =
     authError || adminStatus === 'permission_denied' || adminStatus === 'error'
@@ -97,11 +96,11 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
             OPHICIALFX Fundamental Intelligence Lab
           </h2>
           <p className="mt-3 text-sm leading-relaxed text-slate-600 sm:text-base dark:text-slate-300">
-            This workspace establishes the clean, zero-cost software foundation for USD
-            macroeconomic research and pre-release forecasting. External data feeds,
-            database persistence, forecasting math, and AI synthesis are intentionally
-            deferred to later stages so no fabricated statistics or paid dependencies enter
-            the codebase.
+            This workspace supports USD macroeconomic research and pre-release forecasting on a
+            zero-cost stack, combining on-demand official USD economic data readers, forecast
+            creation and pre-release locking, market reaction snapshots, and deterministic
+            forecast evaluation. AI research synthesis remains unimplemented and is planned for
+            a future server-side stage.
           </p>
 
           <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -137,9 +136,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">External Connections</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Official-Source Readers</p>
             <p className="mt-1 font-mono text-lg font-semibold text-slate-900 tabular-nums dark:text-slate-100">
-              0 Connected (Stage 1)
+              BLS · BEA · NY Fed (On-Demand)
             </p>
           </div>
           <div>
@@ -158,7 +157,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
               Authentication &amp; Admin Access
             </h3>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Verifies Google sign-in, Firebase email verification, and read-only recognition at /admins/&#123;uid&#125;.
+              Verifies Google sign-in, Firebase email verification, and read-only Admin role recognition.
             </p>
           </div>
 
@@ -247,8 +246,6 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         </div>
       </section>
 
-      <AdminIndicatorSeedDryRunCard />
-
       <BlsBrowserGetPreviewCard />
 
       <BlsInflationPreviewCard />
@@ -263,7 +260,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
             Staged Implementation Roadmap
           </h3>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Sequential delivery plan separating foundation, free data ingestion, modeling, and research synthesis.
+            Sequential delivery plan covering platform foundation, official data readers, forecasting and evaluation workflows, and future AI synthesis.
           </p>
         </div>
 
@@ -281,6 +278,8 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
                   <span aria-hidden="true">·</span>
                   <span
                     className={
+                      stage.state === 'Completed' ||
+                      stage.state === 'Active' ||
                       stage.state === 'Active Foundation'
                         ? 'font-medium text-blue-700 dark:text-blue-400'
                         : 'text-slate-500 dark:text-slate-400'

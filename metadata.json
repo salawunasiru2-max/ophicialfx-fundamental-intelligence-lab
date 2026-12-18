@@ -1,6 +1,6 @@
 {
   "name": "OPHICIALFX Fundamental Intelligence Lab",
-  "description": "USD macroeconomic research and pre-release forecasting workspace foundation built on zero-cost, modular web architecture.",
+  "description": "USD macroeconomic research, pre-release forecasting, market snapshot, and deterministic evaluation workspace built on zero-cost, modular web architecture.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

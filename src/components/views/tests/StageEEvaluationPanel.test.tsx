@@ -195,7 +195,7 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
       screen.getByLabelText(/Market Snapshot Reference/i),
       'shared:usd-nfp__2026-09__EURUSD',
     );
-    const previewRegion = screen.getByText(/Pure Deterministic Scoring Preview/i)
+    const previewRegion = screen.getByText(/Forecast Scoring Preview/i)
       .closest('div.rounded-lg') as HTMLElement;
     const usdReactionCol = within(previewRegion)
       .getByText(/USD Reaction \(/i)
@@ -381,7 +381,7 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
     expect(
       screen.getByText(/Preview As-Of: 2026-10-02T12:45:1/i),
     ).toBeInTheDocument();
-    const previewRegion = screen.getByText(/Pure Deterministic Scoring Preview/i)
+    const previewRegion = screen.getByText(/Forecast Scoring Preview/i)
       .closest('div.rounded-lg') as HTMLElement;
     expect(within(previewRegion).getAllByText('Correct')).toHaveLength(2);
 
@@ -476,7 +476,7 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
 
     expect(forecastSelect.value).toBe('');
     expect(screen.getByRole('alert')).toHaveTextContent(
-      /status "scheduled" \(actualValue: null\)/i,
+      /status "scheduled" \(no published actual yet\)/i,
     );
 
     // Case C: locked forecast without a matching official release
@@ -510,5 +510,459 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
     expect(
       screen.getByRole('button', { name: /Review Personal Evaluation/i }),
     ).not.toBeDisabled();
+  });
+
+  it('5. displays high-severity mismatch warning with both UTC timestamps, requires explicit acknowledgment before evaluation, and preserves timestamps & scoring', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-10-02T14:00:00.000Z'));
+
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    });
+
+    const release = makeReleasedNfp({
+      scheduledReleaseUtc: makeTimestamp('2026-10-02T12:30:00.000Z'),
+      sourcePublishedUtc: makeTimestamp('2026-10-02T12:34:00.000Z'),
+    });
+    const mismatchedSnap = makeSnapshot({
+      id: 'usd-nfp__2026-09__DXY',
+      pairSymbol: 'DXY',
+      releaseTimestampUtc: makeTimestamp('2026-10-02T12:30:00.000Z'),
+      priceAtRelease: 103.0,
+      priceAt15m: 104.0,
+    });
+
+    const { onPersistEvaluation } = renderPanel({
+      mode: 'admin',
+      currentUid: 'admin-1',
+      releases: [release],
+      sharedSnapshots: [mismatchedSnap],
+    });
+
+    await user.selectOptions(
+      screen.getByLabelText(/Market Snapshot Reference/i),
+      'shared:usd-nfp__2026-09__DXY',
+    );
+
+    const mismatchWarning = screen.getByRole('region', {
+      name: /Evaluation timestamp mismatch warning/i,
+    });
+    expect(mismatchWarning).toHaveTextContent(
+      /Snapshot releaseTimestampUtc: 2026-10-02T12:30:00\.000Z/i,
+    );
+    expect(mismatchWarning).toHaveTextContent(
+      /Official sourcePublishedUtc: 2026-10-02T12:34:00\.000Z/i,
+    );
+    expect(mismatchWarning).toHaveTextContent(
+      /anchored to a different publication time from the verified release publication time/i,
+    );
+    expect(mismatchWarning).toHaveTextContent(
+      /15m, 30m, 1h, and 4h USD market reaction measurements/i,
+    );
+
+    // Scoring preview still uses immutable snapshot & release values without altering either timestamp
+    const previewRegion = screen.getByText(/Forecast Scoring Preview/i)
+      .closest('div.rounded-lg') as HTMLElement;
+    expect(within(previewRegion).getAllByText('Correct')).toHaveLength(2);
+
+    const reviewBtn = screen.getByRole('button', {
+      name: /Review Verified Outcome/i,
+    });
+    expect(reviewBtn).toBeDisabled();
+    expect(onPersistEvaluation).not.toHaveBeenCalled();
+
+    const ackCheckbox = screen.getByRole('checkbox', {
+      name: /I acknowledge that snapshot releaseTimestampUtc \(2026-10-02T12:30:00\.000Z\) differs from verified sourcePublishedUtc \(2026-10-02T12:34:00\.000Z\)/i,
+    });
+    expect(ackCheckbox).not.toBeChecked();
+
+    await user.click(ackCheckbox);
+    expect(ackCheckbox).toBeChecked();
+    expect(reviewBtn).toBeEnabled();
+
+    await user.click(reviewBtn);
+
+    // Both warning panel and confirmation summary remain visible during confirmation
+    expect(
+      screen.getByRole('region', {
+        name: /Evaluation timestamp mismatch warning/i,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Timestamp mismatch acknowledged: Snapshot 2026-10-02T12:30:00\.000Z vs\. Official 2026-10-02T12:34:00\.000Z\./i,
+      ),
+    ).toBeInTheDocument();
+
+    // Unchecking during confirmation cancels confirmation and re-blocks persistence
+    await user.click(ackCheckbox);
+    expect(
+      screen.queryByRole('button', { name: /Confirm & Persist Evaluation/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Review Verified Outcome/i }),
+    ).toBeDisabled();
+
+    // Re-acknowledge, review, and persist
+    await user.click(ackCheckbox);
+    await user.click(
+      screen.getByRole('button', { name: /Review Verified Outcome/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Persist Evaluation/i }),
+    );
+
+    expect(onPersistEvaluation).toHaveBeenCalledTimes(1);
+    expect(onPersistEvaluation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        forecastId: 'researcher-1__usd-nfp__2026-09',
+        releaseId: 'usd-nfp__2026-09',
+        snapshotId: 'usd-nfp__2026-09__DXY',
+        confirmWrite: true,
+      }),
+    );
+  });
+
+  it('6. omits mismatch warning when snapshot and sourcePublishedUtc match or when either timestamp is unavailable', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-10-02T14:00:00.000Z'));
+
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    });
+
+    const releaseWithPublished = makeReleasedNfp({
+      id: 'usd-nfp__2026-09',
+      sourcePublishedUtc: makeTimestamp('2026-10-02T12:30:00.000Z'),
+    });
+    const matchingSnap = makeSnapshot({
+      id: 'usd-nfp__2026-09__DXY',
+      releaseId: 'usd-nfp__2026-09',
+      pairSymbol: 'DXY',
+      releaseTimestampUtc: makeTimestamp('2026-10-02T12:30:00.000Z'),
+    });
+
+    const forecastUnpublished = makeLockedForecast({
+      id: 'researcher-1__usd-cpi-headline__2026-10',
+      indicatorId: 'usd-cpi-headline',
+      releaseId: 'usd-cpi-headline__2026-10',
+      referencePeriod: '2026-10',
+    });
+    const releaseNullPublished = makeReleasedNfp({
+      id: 'usd-cpi-headline__2026-10',
+      indicatorId: 'usd-cpi-headline',
+      indicatorCode: 'CPI-HEADLINE',
+      referencePeriod: '2026-10',
+      scheduledReleaseUtc: makeTimestamp('2026-11-12T13:30:00.000Z'),
+      sourcePublishedUtc: null,
+    });
+    const snapForNullPublished = makeSnapshot({
+      id: 'usd-cpi-headline__2026-10__DXY',
+      releaseId: 'usd-cpi-headline__2026-10',
+      indicatorId: 'usd-cpi-headline',
+      pairSymbol: 'DXY',
+      releaseTimestampUtc: makeTimestamp('2026-11-12T13:35:00.000Z'),
+    });
+
+    renderPanel({
+      lockedForecasts: [makeLockedForecast(), forecastUnpublished],
+      releases: [releaseWithPublished, releaseNullPublished],
+      sharedSnapshots: [matchingSnap, snapForNullPublished],
+    });
+
+    // No snapshot attached -> no mismatch warning
+    expect(
+      screen.queryByRole('region', {
+        name: /Evaluation timestamp mismatch warning/i,
+      }),
+    ).not.toBeInTheDocument();
+
+    // Matching snapshot attached -> no mismatch warning and no checkbox blocking
+    await user.selectOptions(
+      screen.getByLabelText(/Market Snapshot Reference/i),
+      'shared:usd-nfp__2026-09__DXY',
+    );
+    expect(
+      screen.queryByRole('region', {
+        name: /Evaluation timestamp mismatch warning/i,
+      }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Review Personal Evaluation/i }),
+    ).toBeEnabled();
+
+    // Release with null sourcePublishedUtc + attached snapshot -> no mismatch warning and no snapshot-less missing-pub warning
+    await user.selectOptions(
+      screen.getByLabelText(/Compatible Locked Forecast/i),
+      forecastUnpublished.id,
+    );
+    await user.selectOptions(
+      screen.getByLabelText(/Market Snapshot Reference/i),
+      'shared:usd-cpi-headline__2026-10__DXY',
+    );
+    expect(
+      screen.queryByRole('region', {
+        name: /Evaluation timestamp mismatch warning/i,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', {
+        name: /Evaluation missing publication timestamp warning/i,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Review Personal Evaluation/i }),
+    ).toBeEnabled();
+  });
+
+  it('7. shows missing-publication fallback warning when evaluating without snapshot and sourcePublishedUtc is null, and omits it when sourcePublishedUtc exists', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // 10m after scheduledReleaseUtc -> 15m snapshot-less horizon is pending
+    vi.setSystemTime(new Date('2026-10-02T12:40:00.000Z'));
+
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    });
+
+    const forecastUnverified = makeLockedForecast({
+      id: 'researcher-1__usd-cpi-headline__2026-10',
+      indicatorId: 'usd-cpi-headline',
+      releaseId: 'usd-cpi-headline__2026-10',
+      referencePeriod: '2026-10',
+    });
+    const releaseNullPub = makeReleasedNfp({
+      id: 'usd-cpi-headline__2026-10',
+      indicatorId: 'usd-cpi-headline',
+      indicatorCode: 'CPI-HEADLINE',
+      referencePeriod: '2026-10',
+      scheduledReleaseUtc: makeTimestamp('2026-10-02T12:30:00.000Z'),
+      sourcePublishedUtc: null,
+    });
+    const releaseVerifiedPub = makeReleasedNfp({
+      id: 'usd-nfp__2026-09',
+      scheduledReleaseUtc: makeTimestamp('2026-10-02T12:30:00.000Z'),
+      sourcePublishedUtc: makeTimestamp('2026-10-02T12:30:00.000Z'),
+    });
+
+    const { onPersistEvaluation } = renderPanel({
+      lockedForecasts: [forecastUnverified, makeLockedForecast()],
+      releases: [releaseNullPub, releaseVerifiedPub],
+      sharedSnapshots: [],
+    });
+
+    // Without snapshot and sourcePublishedUtc === null -> missing-publication warning visible before review
+    const missingPubWarning = screen.getByRole('region', {
+      name: /Evaluation missing publication timestamp warning/i,
+    });
+    expect(missingPubWarning).toHaveTextContent(
+      /Fallback scheduledReleaseUtc: 2026-10-02T12:30:00\.000Z/i,
+    );
+    expect(missingPubWarning).toHaveTextContent(/fall back to scheduledReleaseUtc/i);
+    expect(missingPubWarning).toHaveTextContent(
+      /actual official publication time has not been verified/i,
+    );
+    expect(missingPubWarning).toHaveTextContent(
+      /horizon elapsedness \(pending vs\. inconclusive\) may be inaccurate/i,
+    );
+
+    // Existing pending behavior remains unchanged (Economic Correct, USD Pending at +10m)
+    const previewRegion = screen.getByText(/Forecast Scoring Preview/i)
+      .closest('div.rounded-lg') as HTMLElement;
+    expect(within(previewRegion).getByText('Pending')).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: /Review Personal Evaluation/i }),
+    );
+    expect(
+      screen.getByText(
+        /Timing fallback notice: Using scheduledReleaseUtc 2026-10-02T12:30:00\.000Z/i,
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Persist Evaluation/i }),
+    );
+    expect(onPersistEvaluation).toHaveBeenCalledTimes(1);
+
+    // Switch to forecast whose release has verified sourcePublishedUtc -> missing-publication warning disappears
+    await user.selectOptions(
+      screen.getByLabelText(/Compatible Locked Forecast/i),
+      'researcher-1__usd-nfp__2026-09',
+    );
+    expect(
+      screen.queryByRole('region', {
+        name: /Evaluation missing publication timestamp warning/i,
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('8. resets high-severity timestamp mismatch acknowledgment when snapshot, release, or warning timestamps change', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-10-02T14:00:00.000Z'));
+
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    });
+
+    const forecastA = makeLockedForecast({
+      id: 'researcher-1__usd-nfp__2026-09',
+      indicatorId: 'usd-nfp',
+      releaseId: 'usd-nfp__2026-09',
+      referencePeriod: '2026-09',
+    });
+    const forecastB = makeLockedForecast({
+      id: 'researcher-1__usd-cpi-headline__2026-10',
+      indicatorId: 'usd-cpi-headline',
+      releaseId: 'usd-cpi-headline__2026-10',
+      referencePeriod: '2026-10',
+    });
+
+    const releaseA = makeReleasedNfp({
+      id: 'usd-nfp__2026-09',
+      sourcePublishedUtc: makeTimestamp('2026-10-02T12:34:00.000Z'),
+    });
+    const releaseB = makeReleasedNfp({
+      id: 'usd-cpi-headline__2026-10',
+      indicatorId: 'usd-cpi-headline',
+      indicatorCode: 'CPI-HEADLINE',
+      referencePeriod: '2026-10',
+      scheduledReleaseUtc: makeTimestamp('2026-11-12T13:30:00.000Z'),
+      sourcePublishedUtc: makeTimestamp('2026-11-12T13:33:00.000Z'),
+    });
+
+    const snapADxy = makeSnapshot({
+      id: 'usd-nfp__2026-09__DXY',
+      releaseId: 'usd-nfp__2026-09',
+      pairSymbol: 'DXY',
+      releaseTimestampUtc: makeTimestamp('2026-10-02T12:30:00.000Z'),
+    });
+    const snapAEur = makeSnapshot({
+      id: 'usd-nfp__2026-09__EURUSD',
+      releaseId: 'usd-nfp__2026-09',
+      pairSymbol: 'EURUSD',
+      releaseTimestampUtc: makeTimestamp('2026-10-02T12:31:00.000Z'),
+    });
+    const snapBDxy = makeSnapshot({
+      id: 'usd-cpi-headline__2026-10__DXY',
+      releaseId: 'usd-cpi-headline__2026-10',
+      indicatorId: 'usd-cpi-headline',
+      pairSymbol: 'DXY',
+      releaseTimestampUtc: makeTimestamp('2026-11-12T13:30:00.000Z'),
+    });
+
+    const { rerender } = renderPanel({
+      lockedForecasts: [forecastA, forecastB],
+      releases: [releaseA, releaseB],
+      sharedSnapshots: [snapADxy, snapAEur, snapBDxy],
+    });
+
+    // 1) Select mismatched snapshot A (DXY) and acknowledge
+    await user.selectOptions(
+      screen.getByLabelText(/Market Snapshot Reference/i),
+      'shared:usd-nfp__2026-09__DXY',
+    );
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: /I acknowledge that snapshot releaseTimestampUtc/i,
+      }),
+    );
+    expect(
+      screen.getByRole('button', { name: /Review Personal Evaluation/i }),
+    ).toBeEnabled();
+
+    // 2) Switch to another mismatched snapshot (EURUSD) -> acknowledgment resets
+    await user.selectOptions(
+      screen.getByLabelText(/Market Snapshot Reference/i),
+      'shared:usd-nfp__2026-09__EURUSD',
+    );
+    const ackAfterSnapSwitch = screen.getByRole('checkbox', {
+      name: /I acknowledge that snapshot releaseTimestampUtc/i,
+    });
+    expect(ackAfterSnapSwitch).not.toBeChecked();
+    expect(
+      screen.getByRole('button', { name: /Review Personal Evaluation/i }),
+    ).toBeDisabled();
+
+    // Acknowledge EURUSD, then switch to 'none' and back to EURUSD -> still reset
+    await user.click(ackAfterSnapSwitch);
+    expect(ackAfterSnapSwitch).toBeChecked();
+    await user.selectOptions(
+      screen.getByLabelText(/Market Snapshot Reference/i),
+      'none',
+    );
+    await user.selectOptions(
+      screen.getByLabelText(/Market Snapshot Reference/i),
+      'shared:usd-nfp__2026-09__EURUSD',
+    );
+    expect(
+      screen.getByRole('checkbox', {
+        name: /I acknowledge that snapshot releaseTimestampUtc/i,
+      }),
+    ).not.toBeChecked();
+
+    // 3) Re-acknowledge and switch release/forecast -> resets acknowledgment
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: /I acknowledge that snapshot releaseTimestampUtc/i,
+      }),
+    );
+    await user.selectOptions(
+      screen.getByLabelText(/Compatible Locked Forecast/i),
+      forecastB.id,
+    );
+    await user.selectOptions(
+      screen.getByLabelText(/Market Snapshot Reference/i),
+      'shared:usd-cpi-headline__2026-10__DXY',
+    );
+    expect(
+      screen.getByRole('checkbox', {
+        name: /I acknowledge that snapshot releaseTimestampUtc/i,
+      }),
+    ).not.toBeChecked();
+
+    // 4) Re-acknowledge, then update release sourcePublishedUtc in place (warning condition changes) -> resets acknowledgment
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: /I acknowledge that snapshot releaseTimestampUtc/i,
+      }),
+    );
+    expect(
+      screen.getByRole('checkbox', {
+        name: /I acknowledge that snapshot releaseTimestampUtc/i,
+      }),
+    ).toBeChecked();
+
+    const updatedReleaseB = makeReleasedNfp({
+      ...releaseB,
+      sourcePublishedUtc: makeTimestamp('2026-11-12T13:38:00.000Z'),
+    });
+    rerender(
+      <StageEEvaluationPanel
+        mode="researcher"
+        currentUid="researcher-1"
+        lockedForecasts={[forecastA, forecastB]}
+        releases={[releaseA, updatedReleaseB]}
+        sharedSnapshots={[snapADxy, snapAEur, snapBDxy]}
+        personalSnapshots={[]}
+        evaluationsState={{
+          status: 'empty',
+          data: [],
+          fetchedAtIso: '2026-10-02T14:00:00.000Z',
+        }}
+        isSubmitting={false}
+        onRefreshEvaluations={vi.fn()}
+        onPersistEvaluation={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole('checkbox', {
+        name: /I acknowledge that snapshot releaseTimestampUtc/i,
+      }),
+    ).not.toBeChecked();
+    expect(
+      screen.getByRole('button', { name: /Review Personal Evaluation/i }),
+    ).toBeDisabled();
   });
 });

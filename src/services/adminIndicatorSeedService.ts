@@ -182,6 +182,122 @@ export interface IndicatorSeedExecutionResult {
   message: string;
 }
 
+export type ControlledUnitLabelSyncIndicatorId =
+  | 'usd-jolts-hires'
+  | 'usd-jolts-quits'
+  | 'usd-pce-core'
+  | 'usd-ahe'
+  | 'usd-cpi-headline'
+  | 'usd-cpi-core'
+  | 'usd-ppi-headline'
+  | 'usd-ppi-core'
+  | 'usd-pce-headline';
+
+export interface ControlledUnitLabelSyncTarget {
+  readonly indicatorId: ControlledUnitLabelSyncIndicatorId;
+  readonly expectedExistingUnitLabel: string;
+  readonly expectedNewUnitLabel: string;
+}
+
+/**
+ * Exact frozen allowlist of the nine `/indicators/{indicatorId}` documents
+ * and exact old -> new `unitLabel` transitions permitted by the controlled sync workflow.
+ */
+export const CONTROLLED_UNIT_LABEL_SYNC_TARGETS: readonly ControlledUnitLabelSyncTarget[] =
+  Object.freeze([
+    Object.freeze({
+      indicatorId: 'usd-jolts-hires',
+      expectedExistingUnitLabel: 'Millions of Hires / Rate (%)',
+      expectedNewUnitLabel: 'Millions of Hires',
+    }),
+    Object.freeze({
+      indicatorId: 'usd-jolts-quits',
+      expectedExistingUnitLabel: 'Millions of Quits / Rate (%)',
+      expectedNewUnitLabel: 'Millions of Quits',
+    }),
+    Object.freeze({
+      indicatorId: 'usd-pce-core',
+      expectedExistingUnitLabel: 'Index / % Change (MoM, YoY)',
+      expectedNewUnitLabel: 'MoM % Change (Non-Annualized, SA)',
+    }),
+    Object.freeze({
+      indicatorId: 'usd-ahe',
+      expectedExistingUnitLabel: 'USD / % Change (MoM, YoY)',
+      expectedNewUnitLabel: 'Derived MoM % Change (SA)',
+    }),
+    Object.freeze({
+      indicatorId: 'usd-cpi-headline',
+      expectedExistingUnitLabel: 'Index / % Change (MoM, YoY)',
+      expectedNewUnitLabel: 'Derived MoM % Change (SA)',
+    }),
+    Object.freeze({
+      indicatorId: 'usd-cpi-core',
+      expectedExistingUnitLabel: 'Index / % Change (MoM, YoY)',
+      expectedNewUnitLabel: 'Derived MoM % Change (SA)',
+    }),
+    Object.freeze({
+      indicatorId: 'usd-ppi-headline',
+      expectedExistingUnitLabel: 'Index / % Change (MoM, YoY)',
+      expectedNewUnitLabel: 'Derived MoM % Change (SA)',
+    }),
+    Object.freeze({
+      indicatorId: 'usd-ppi-core',
+      expectedExistingUnitLabel: 'Index / % Change (MoM, YoY)',
+      expectedNewUnitLabel: 'Derived MoM % Change (SA)',
+    }),
+    Object.freeze({
+      indicatorId: 'usd-pce-headline',
+      expectedExistingUnitLabel: 'Index / % Change (MoM, YoY)',
+      expectedNewUnitLabel: 'MoM % Change (Non-Annualized, SA)',
+    }),
+  ]);
+
+export interface ControlledUnitLabelSyncChange {
+  indicatorId: ControlledUnitLabelSyncIndicatorId;
+  code: string;
+  expectedExistingUnitLabel: string;
+  actualExistingUnitLabel: string;
+  proposedNewUnitLabel: string;
+}
+
+export type ControlledUnitLabelDocSyncStatus = 'updated' | 'skipped' | 'failed';
+
+export interface ControlledUnitLabelDocResult {
+  indicatorId: string;
+  code: string;
+  previousUnitLabel: string | null;
+  newUnitLabel: string;
+  status: ControlledUnitLabelDocSyncStatus;
+  verifiedOnServer: boolean;
+  message: string;
+}
+
+export type ControlledUnitLabelSyncFailureReason =
+  | 'success'
+  | 'confirmation_required'
+  | 'unauthorized'
+  | 'invalid_registry'
+  | 'precondition_failed'
+  | 'write_failed'
+  | 'verification_failed';
+
+export interface ControlledUnitLabelSyncExecutionResult {
+  executed: boolean;
+  aborted: boolean;
+  reason: ControlledUnitLabelSyncFailureReason;
+  message: string;
+  checkedAtIso: string;
+  changes: ControlledUnitLabelSyncChange[];
+  documentResults: ControlledUnitLabelDocResult[];
+}
+
+export interface ExecuteControlledUnitLabelSyncOptions {
+  /** Must be explicitly true before any Firestore write is attempted */
+  confirmWrite: boolean;
+  /** Optional registry override for unit testing registry-drift rejection */
+  registryOverride?: readonly UsdIndicatorDefinition[];
+}
+
 const MUTABLE_COMPARABLE_FIELDS: ReadonlyArray<
   Exclude<keyof IndicatorComparablePayload, 'id' | 'code'>
 > = [
@@ -319,13 +435,15 @@ export function validateIndicatorForFirestoreRules(
   return issues;
 }
 
-export function validateAllRegistryIndicatorsForFirestore(): RegistrySchemaCheckSummary {
+function validateRegistryDefinitions(
+  registry: readonly UsdIndicatorDefinition[],
+): RegistrySchemaCheckSummary {
   const issues: IndicatorSchemaValidationIssue[] = [];
   const seenIds = new Set<string>();
   const seenCodes = new Set<string>();
   let validCount = 0;
 
-  for (const definition of USD_INDICATOR_REGISTRY) {
+  for (const definition of registry) {
     const entryIssues = validateIndicatorForFirestoreRules(definition);
 
     if (seenIds.has(definition.id)) {
@@ -354,11 +472,15 @@ export function validateAllRegistryIndicatorsForFirestore(): RegistrySchemaCheck
   }
 
   return {
-    totalChecked: USD_INDICATOR_REGISTRY.length,
+    totalChecked: registry.length,
     validCount,
-    isValid: issues.length === 0 && validCount === USD_INDICATOR_REGISTRY.length,
+    isValid: issues.length === 0 && validCount === registry.length,
     issues,
   };
+}
+
+export function validateAllRegistryIndicatorsForFirestore(): RegistrySchemaCheckSummary {
+  return validateRegistryDefinitions(USD_INDICATOR_REGISTRY);
 }
 
 /**
@@ -854,4 +976,579 @@ export async function executeIndicatorSeedPlan(
     conflictCount: 0,
     message: `Committed ${creates.length} create(s) and ${updates.length} update(s) to /indicators.`,
   };
+}
+
+const TARGET_BY_ID = new Map<
+  string,
+  ControlledUnitLabelSyncTarget
+>(CONTROLLED_UNIT_LABEL_SYNC_TARGETS.map((target) => [target.indicatorId, target]));
+
+function buildSeedPlanFromDocs(
+  registry: readonly UsdIndicatorDefinition[],
+  existingById: ReadonlyMap<string, Partial<FirestoreIndicatorDoc>>,
+  authorizedByUid: string,
+  existingDocCount: number,
+): IndicatorSeedPlan {
+  const entries: IndicatorSeedDiffEntry[] = registry.map((def) => {
+    const proposed = toComparableIndicatorPayload(def);
+    const existing = existingById.get(def.id);
+    return compareIndicatorWithExisting(
+      proposed,
+      existing,
+      existing ? def.id : undefined,
+    );
+  });
+
+  return {
+    checkedAtIso: new Date().toISOString(),
+    authorizedByUid,
+    existingDocCount,
+    toCreate: entries.filter((entry) => entry.action === 'create'),
+    toUpdate: entries.filter((entry) => entry.action === 'update'),
+    unchanged: entries.filter((entry) => entry.action === 'unchanged'),
+    conflicts: entries.filter((entry) => entry.action === 'conflict'),
+    entries,
+  };
+}
+
+/**
+ * Pure safeguard verification for the controlled `unitLabel` sync across the frozen allowlist.
+ * Aborts unless:
+ * - Registry definitions are valid and every allowlisted target's `unitLabel` matches the frozen allowlist.
+ * - Plan has 0 creates, 0 conflicts, and at least 1 pending allowlisted update.
+ * - Existing Firestore `/indicators` count matches the registry count (no extra docs).
+ * - Only allowlisted indicators have diffs, each diff is strictly `unitLabel` only,
+ *   every pending update matches the exact old -> new allowlisted transition, and any
+ *   allowlisted indicator without a diff is already cleanly synchronized to its new label.
+ */
+export function validateControlledUnitLabelSyncPlan(
+  plan: IndicatorSeedPlan,
+  registry: readonly UsdIndicatorDefinition[] = USD_INDICATOR_REGISTRY,
+):
+  | { ok: true; changes: ControlledUnitLabelSyncChange[] }
+  | {
+      ok: false;
+      reason: 'invalid_registry' | 'precondition_failed';
+      message: string;
+    } {
+  const schemaCheck = validateRegistryDefinitions(registry);
+  if (!schemaCheck.isValid) {
+    return {
+      ok: false,
+      reason: 'invalid_registry',
+      message: `Aborted: indicator registry failed firestore.rules schema check (${schemaCheck.issues.length} issue(s)).`,
+    };
+  }
+
+  const registryById = new Map(registry.map((def) => [def.id, def]));
+  for (const target of CONTROLLED_UNIT_LABEL_SYNC_TARGETS) {
+    const def = registryById.get(target.indicatorId);
+    if (!def) {
+      return {
+        ok: false,
+        reason: 'invalid_registry',
+        message: `Aborted: target indicator "${target.indicatorId}" is missing from current USD_INDICATOR_REGISTRY.`,
+      };
+    }
+    if (def.unitLabel !== target.expectedNewUnitLabel) {
+      return {
+        ok: false,
+        reason: 'invalid_registry',
+        message: `Aborted: registry unitLabel for "${target.indicatorId}" is "${def.unitLabel}" instead of expected "${target.expectedNewUnitLabel}".`,
+      };
+    }
+  }
+
+  if (plan.toCreate.length !== 0) {
+    return {
+      ok: false,
+      reason: 'precondition_failed',
+      message: `Aborted: expected 0 creates, but found ${plan.toCreate.length}.`,
+    };
+  }
+
+  if (plan.conflicts.length !== 0) {
+    return {
+      ok: false,
+      reason: 'precondition_failed',
+      message: `Aborted: expected 0 conflicts, but found ${plan.conflicts.length}.`,
+    };
+  }
+
+  if (plan.existingDocCount !== registry.length) {
+    return {
+      ok: false,
+      reason: 'precondition_failed',
+      message: `Aborted: expected ${registry.length} existing /indicators documents, but found ${plan.existingDocCount}.`,
+    };
+  }
+
+  if (plan.toUpdate.length === 0) {
+    return {
+      ok: false,
+      reason: 'precondition_failed',
+      message: `Aborted: all ${CONTROLLED_UNIT_LABEL_SYNC_TARGETS.length} allowlisted /indicators documents already match the registry (0 pending updates).`,
+    };
+  }
+
+  if (plan.toUpdate.length > CONTROLLED_UNIT_LABEL_SYNC_TARGETS.length) {
+    return {
+      ok: false,
+      reason: 'precondition_failed',
+      message: `Aborted: expected at most ${CONTROLLED_UNIT_LABEL_SYNC_TARGETS.length} eligible updates, but found ${plan.toUpdate.length}.`,
+    };
+  }
+
+  const updateById = new Map<string, IndicatorSeedDiffEntry>();
+  for (const entry of plan.toUpdate) {
+    const target = TARGET_BY_ID.get(entry.indicatorId);
+    if (!target) {
+      return {
+        ok: false,
+        reason: 'precondition_failed',
+        message: `Aborted: unexpected indicator "${entry.indicatorId}" flagged for update outside the ${CONTROLLED_UNIT_LABEL_SYNC_TARGETS.length}-indicator allowlist.`,
+      };
+    }
+    if (updateById.has(entry.indicatorId)) {
+      return {
+        ok: false,
+        reason: 'precondition_failed',
+        message: `Aborted: duplicate update entry for "${entry.indicatorId}".`,
+      };
+    }
+    updateById.set(entry.indicatorId, entry);
+  }
+
+  const unchangedById = new Map(
+    plan.unchanged.map((entry) => [entry.indicatorId, entry]),
+  );
+  const changes: ControlledUnitLabelSyncChange[] = [];
+
+  for (const target of CONTROLLED_UNIT_LABEL_SYNC_TARGETS) {
+    const entry = updateById.get(target.indicatorId);
+    const def = registryById.get(target.indicatorId);
+    if (!def) {
+      return {
+        ok: false,
+        reason: 'precondition_failed',
+        message: `Aborted: target indicator "${target.indicatorId}" is missing from the registry.`,
+      };
+    }
+
+    if (!entry) {
+      const unchangedEntry = unchangedById.get(target.indicatorId);
+      if (
+        !unchangedEntry ||
+        unchangedEntry.proposed.unitLabel !== target.expectedNewUnitLabel
+      ) {
+        return {
+          ok: false,
+          reason: 'precondition_failed',
+          message: `Aborted: allowlisted indicator "${target.indicatorId}" is neither in eligible updates nor already synchronized on server.`,
+        };
+      }
+      continue;
+    }
+
+    if (
+      entry.code !== def.code ||
+      entry.proposed.id !== def.id ||
+      entry.proposed.code !== def.code
+    ) {
+      return {
+        ok: false,
+        reason: 'precondition_failed',
+        message: `Aborted: immutable identifier mismatch detected for "${target.indicatorId}".`,
+      };
+    }
+
+    if (
+      entry.diffs.length !== 1 ||
+      entry.diffs[0]?.field !== 'unitLabel'
+    ) {
+      const diffFields = entry.diffs.map((d) => d.field).join(', ') || 'none';
+      return {
+        ok: false,
+        reason: 'precondition_failed',
+        message: `Aborted: "${target.indicatorId}" must have only a single "unitLabel" diff (found: ${diffFields}).`,
+      };
+    }
+
+    const diff = entry.diffs[0];
+    if (diff.existingValue !== target.expectedExistingUnitLabel) {
+      return {
+        ok: false,
+        reason: 'precondition_failed',
+        message: `Aborted: existing Firestore unitLabel for "${target.indicatorId}" is "${String(diff.existingValue)}" instead of expected "${target.expectedExistingUnitLabel}".`,
+      };
+    }
+
+    if (
+      diff.proposedValue !== target.expectedNewUnitLabel ||
+      entry.proposed.unitLabel !== target.expectedNewUnitLabel
+    ) {
+      return {
+        ok: false,
+        reason: 'precondition_failed',
+        message: `Aborted: proposed unitLabel for "${target.indicatorId}" is "${String(diff.proposedValue)}" instead of expected "${target.expectedNewUnitLabel}".`,
+      };
+    }
+
+    changes.push({
+      indicatorId: target.indicatorId,
+      code: def.code,
+      expectedExistingUnitLabel: target.expectedExistingUnitLabel,
+      actualExistingUnitLabel: diff.existingValue,
+      proposedNewUnitLabel: target.expectedNewUnitLabel,
+    });
+  }
+
+  if (changes.length === 0) {
+    return {
+      ok: false,
+      reason: 'precondition_failed',
+      message: 'Aborted: no eligible unitLabel updates found to execute.',
+    };
+  }
+
+  return { ok: true, changes };
+}
+
+function buildSkippedOrFailedDocResults(
+  changes: readonly ControlledUnitLabelSyncChange[],
+  registry: readonly UsdIndicatorDefinition[],
+  status: ControlledUnitLabelDocSyncStatus,
+  message: string,
+): ControlledUnitLabelDocResult[] {
+  if (changes.length > 0) {
+    return changes.map((change) => ({
+      indicatorId: change.indicatorId,
+      code: change.code,
+      previousUnitLabel: change.actualExistingUnitLabel,
+      newUnitLabel: change.proposedNewUnitLabel,
+      status,
+      verifiedOnServer: false,
+      message,
+    }));
+  }
+
+  const registryById = new Map(registry.map((def) => [def.id, def]));
+  return CONTROLLED_UNIT_LABEL_SYNC_TARGETS.map((target) => ({
+    indicatorId: target.indicatorId,
+    code: registryById.get(target.indicatorId)?.code ?? '',
+    previousUnitLabel: null,
+    newUnitLabel: target.expectedNewUnitLabel,
+    status,
+    verifiedOnServer: false,
+    message,
+  }));
+}
+
+/**
+ * Controlled Admin-only workflow synchronizing ONLY `unitLabel` (and `updatedAt`)
+ * on the explicitly allowlisted `/indicators` documents.
+ *
+ * Never modifies immutable `id`/`code`, never modifies any other fields or indicators,
+ * re-reads server state before writing, aborts if any safeguard fails, never auto-retries,
+ * and verifies all allowlisted documents via a post-commit server readback.
+ */
+export async function executeControlledUnitLabelSync(
+  options: ExecuteControlledUnitLabelSyncOptions,
+): Promise<ControlledUnitLabelSyncExecutionResult> {
+  const checkedAtIso = new Date().toISOString();
+  const registry = options.registryOverride ?? USD_INDICATOR_REGISTRY;
+
+  if (options.confirmWrite !== true) {
+    const message =
+      'Aborted: explicit Admin confirmation (confirmWrite: true) is required before updating Firestore.';
+    return {
+      executed: false,
+      aborted: true,
+      reason: 'confirmation_required',
+      message,
+      checkedAtIso,
+      changes: [],
+      documentResults: buildSkippedOrFailedDocResults(
+        [],
+        registry,
+        'skipped',
+        message,
+      ),
+    };
+  }
+
+  const authCheck = await verifyAdminSeedAuthorization();
+  if (!authCheck.authorized) {
+    const message = `Aborted (${authCheck.reason}): ${authCheck.message}`;
+    return {
+      executed: false,
+      aborted: true,
+      reason: 'unauthorized',
+      message,
+      checkedAtIso,
+      changes: [],
+      documentResults: buildSkippedOrFailedDocResults(
+        [],
+        registry,
+        'skipped',
+        message,
+      ),
+    };
+  }
+
+  const services = getFirebaseServices();
+  if (!services) {
+    const message = 'Aborted: Firebase client services are unavailable.';
+    return {
+      executed: false,
+      aborted: true,
+      reason: 'unauthorized',
+      message,
+      checkedAtIso,
+      changes: [],
+      documentResults: buildSkippedOrFailedDocResults(
+        [],
+        registry,
+        'skipped',
+        message,
+      ),
+    };
+  }
+
+  const existingById = new Map<string, Partial<FirestoreIndicatorDoc>>();
+  let existingDocCount = 0;
+  try {
+    const existingSnapshot = await getDocsFromServer(
+      collection(services.db, 'indicators'),
+    );
+    existingDocCount = existingSnapshot.size;
+    for (const docSnap of existingSnapshot.docs) {
+      existingById.set(
+        docSnap.id,
+        docSnap.data() as Partial<FirestoreIndicatorDoc>,
+      );
+    }
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const message = `Aborted: failed to re-read /indicators from Firestore server (${rawMsg}).`;
+    return {
+      executed: false,
+      aborted: true,
+      reason: 'precondition_failed',
+      message,
+      checkedAtIso: new Date().toISOString(),
+      changes: [],
+      documentResults: buildSkippedOrFailedDocResults(
+        [],
+        registry,
+        'skipped',
+        message,
+      ),
+    };
+  }
+
+  const recalculatedPlan = buildSeedPlanFromDocs(
+    registry,
+    existingById,
+    authCheck.uid,
+    existingDocCount,
+  );
+
+  const validation = validateControlledUnitLabelSyncPlan(
+    recalculatedPlan,
+    registry,
+  );
+  if (!validation.ok) {
+    return {
+      executed: false,
+      aborted: true,
+      reason: validation.reason,
+      message: validation.message,
+      checkedAtIso: new Date().toISOString(),
+      changes: [],
+      documentResults: buildSkippedOrFailedDocResults(
+        [],
+        registry,
+        'skipped',
+        validation.message,
+      ),
+    };
+  }
+
+  const { changes } = validation;
+  const batch = writeBatch(services.db);
+
+  for (const change of changes) {
+    const docRef = doc(services.db, 'indicators', change.indicatorId);
+    // Strictly update ONLY `unitLabel` and `updatedAt` (matches firestore.rules allow update)
+    batch.update(docRef, {
+      unitLabel: change.proposedNewUnitLabel,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const message = `Firestore write failed; no automatic retry was performed (${rawMsg}).`;
+    return {
+      executed: false,
+      aborted: false,
+      reason: 'write_failed',
+      message,
+      checkedAtIso: new Date().toISOString(),
+      changes,
+      documentResults: buildSkippedOrFailedDocResults(
+        changes,
+        registry,
+        'failed',
+        message,
+      ),
+    };
+  }
+
+  // Server readback verification of the allowlisted synchronized documents
+  try {
+    const readbackSnapshot = await getDocsFromServer(
+      collection(services.db, 'indicators'),
+    );
+    const readbackById = new Map<string, Partial<FirestoreIndicatorDoc>>();
+    for (const docSnap of readbackSnapshot.docs) {
+      readbackById.set(
+        docSnap.id,
+        docSnap.data() as Partial<FirestoreIndicatorDoc>,
+      );
+    }
+
+    const registryById = new Map(registry.map((def) => [def.id, def]));
+    const changeById = new Map(changes.map((c) => [c.indicatorId, c]));
+    const documentResults: ControlledUnitLabelDocResult[] = [];
+    let allVerified = true;
+
+    for (const target of CONTROLLED_UNIT_LABEL_SYNC_TARGETS) {
+      const change = changeById.get(target.indicatorId);
+      const serverDoc = readbackById.get(target.indicatorId);
+      const def = registryById.get(target.indicatorId);
+
+      if (!serverDoc || !def) {
+        allVerified = false;
+        documentResults.push({
+          indicatorId: target.indicatorId,
+          code: change?.code ?? '',
+          previousUnitLabel: change?.actualExistingUnitLabel ?? null,
+          newUnitLabel: target.expectedNewUnitLabel,
+          status: 'failed',
+          verifiedOnServer: false,
+          message: 'Document missing during post-write server verification.',
+        });
+        continue;
+      }
+
+      const comparison = compareIndicatorWithExisting(
+        toComparableIndicatorPayload(def),
+        serverDoc,
+        def.id,
+      );
+
+      if (!change) {
+        if (
+          serverDoc.unitLabel !== target.expectedNewUnitLabel ||
+          comparison.action !== 'unchanged'
+        ) {
+          allVerified = false;
+          documentResults.push({
+            indicatorId: target.indicatorId,
+            code: def.code,
+            previousUnitLabel: target.expectedNewUnitLabel,
+            newUnitLabel: target.expectedNewUnitLabel,
+            status: 'failed',
+            verifiedOnServer: false,
+            message: `Unexpected server state for pre-synchronized indicator (${comparison.action}).`,
+          });
+          continue;
+        }
+
+        documentResults.push({
+          indicatorId: target.indicatorId,
+          code: def.code,
+          previousUnitLabel: target.expectedNewUnitLabel,
+          newUnitLabel: target.expectedNewUnitLabel,
+          status: 'skipped',
+          verifiedOnServer: true,
+          message: `Already synchronized to "${target.expectedNewUnitLabel}" on server.`,
+        });
+        continue;
+      }
+
+      if (
+        serverDoc.unitLabel !== change.proposedNewUnitLabel ||
+        serverDoc.updatedAt == null ||
+        comparison.action !== 'unchanged'
+      ) {
+        allVerified = false;
+        const mismatchDetail =
+          serverDoc.unitLabel !== change.proposedNewUnitLabel
+            ? `Expected unitLabel "${change.proposedNewUnitLabel}" on server, found "${String(serverDoc.unitLabel)}".`
+            : serverDoc.updatedAt == null
+              ? 'Server updatedAt timestamp is missing after update.'
+              : `Unexpected post-update field state (${comparison.action}).`;
+        documentResults.push({
+          indicatorId: change.indicatorId,
+          code: change.code,
+          previousUnitLabel: change.actualExistingUnitLabel,
+          newUnitLabel: change.proposedNewUnitLabel,
+          status: 'failed',
+          verifiedOnServer: false,
+          message: mismatchDetail,
+        });
+        continue;
+      }
+
+      documentResults.push({
+        indicatorId: change.indicatorId,
+        code: change.code,
+        previousUnitLabel: change.actualExistingUnitLabel,
+        newUnitLabel: change.proposedNewUnitLabel,
+        status: 'updated',
+        verifiedOnServer: true,
+        message: `Updated unitLabel to "${change.proposedNewUnitLabel}" and verified on server.`,
+      });
+    }
+
+    const totalTargets = CONTROLLED_UNIT_LABEL_SYNC_TARGETS.length;
+    const successMessage =
+      changes.length === totalTargets
+        ? `Synchronized unitLabel on all ${totalTargets} allowlisted indicators and verified each document from the Firestore server.`
+        : `Synchronized unitLabel on ${changes.length} pending allowlisted indicator(s) and verified all ${totalTargets} allowlisted documents on the Firestore server.`;
+
+    return {
+      executed: true,
+      aborted: false,
+      reason: allVerified ? 'success' : 'verification_failed',
+      message: allVerified
+        ? successMessage
+        : 'Batch committed, but one or more documents failed post-write server verification.',
+      checkedAtIso: new Date().toISOString(),
+      changes,
+      documentResults,
+    };
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const message = `Write committed, but server readback verification failed (${rawMsg}).`;
+    return {
+      executed: true,
+      aborted: false,
+      reason: 'verification_failed',
+      message,
+      checkedAtIso: new Date().toISOString(),
+      changes,
+      documentResults: buildSkippedOrFailedDocResults(
+        changes,
+        registry,
+        'failed',
+        message,
+      ),
+    };
+  }
 }

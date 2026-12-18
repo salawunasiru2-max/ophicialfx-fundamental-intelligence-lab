@@ -2066,7 +2066,7 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
     it('enforces accuracy sum consistency, immutable scope fields on update, and admin-only verified summaries', async () => {
       const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
       const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
-      const personalSummaryId = `${USER_A_UID}__ALL_USD__economic_forecast`;
+      const personalSummaryId = `personal__${USER_A_UID}__ALL_USD__economic_forecast`;
       const personalSummaryRef = doc(userADb, 'personal_accuracy_summaries', personalSummaryId);
 
       // Inconsistent totals rejected
@@ -2089,8 +2089,8 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
 
       // Zero-evaluated summary with fake numeric accuracyRate rejected
       await assertFails(
-        setDoc(doc(userADb, 'personal_accuracy_summaries', `${USER_A_UID}__ALL_USD__usd_reaction`), {
-          id: `${USER_A_UID}__ALL_USD__usd_reaction`,
+        setDoc(doc(userADb, 'personal_accuracy_summaries', `personal__${USER_A_UID}__ALL_USD__usd_reaction__15m`), {
+          id: `personal__${USER_A_UID}__ALL_USD__usd_reaction__15m`,
           ownerUid: USER_A_UID,
           indicatorScope: 'ALL_USD',
           metricScope: 'usd_reaction',
@@ -2127,12 +2127,14 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       await assertFails(
         updateDoc(personalSummaryRef, {
           metricScope: 'usd_reaction',
+          lastComputedUtc: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
       );
       await assertFails(
         updateDoc(personalSummaryRef, {
           indicatorScope: INDICATOR_ID,
+          lastComputedUtc: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
       );
@@ -2473,6 +2475,435 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
           updatedAt: serverTimestamp(),
         }),
       );
+    });
+
+    it('hardens /personal_accuracy_summaries against inconsistent accuracyRate, fabricated counts, invalid IDs, invalid indicator scopes, and backdated timestamps', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const userBDb = verifiedAuth(USER_B_UID, 'userb@example.com').firestore();
+      const unverifiedDb = unverifiedAuth('unverified_uid_001', 'unverified@example.com').firestore();
+      const pastTimestamp = Timestamp.fromDate(new Date('2025-01-01T00:00:00Z'));
+
+      const validEconId = `personal__${USER_A_UID}__ALL_USD__economic_forecast`;
+      const validEconRef = doc(userADb, 'personal_accuracy_summaries', validEconId);
+      const validCpi1hId = `personal__${USER_A_UID}__${INDICATOR_CPI_ID}__usd_reaction__1h`;
+      const validCpi1hRef = doc(userADb, 'personal_accuracy_summaries', validCpi1hId);
+
+      // 1. Inconsistent accuracyRate rejected on create
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 100,
+          correctCount: 1,
+          incorrectCount: 99,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 3,
+          correctCount: 1,
+          incorrectCount: 2,
+          inconclusiveCount: 0,
+          accuracyRate: 0.34,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 2,
+          correctCount: 0,
+          incorrectCount: 0,
+          inconclusiveCount: 2,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 2,
+          correctCount: 2,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: null,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 2,
+          correctCount: 2,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: Number.NaN,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 2. Fabricated or inconsistent counts rejected on create
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 5,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 0,
+          correctCount: -1,
+          incorrectCount: 1,
+          inconclusiveCount: 0,
+          accuracyRate: 0,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 2,
+          correctCount: 1.5,
+          incorrectCount: 0.5,
+          inconclusiveCount: 0,
+          accuracyRate: 0.75,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 3. Invalid or non-canonical summary document IDs rejected
+      const invalidIdCases: Array<{
+        docId: string;
+        payloadId?: string;
+        indicatorScope?: string;
+        metricScope?: 'economic_forecast' | 'usd_reaction';
+      }> = [
+        // Missing personal__ prefix
+        { docId: `${USER_A_UID}__ALL_USD__economic_forecast` },
+        // Verified prefix disallowed in personal_accuracy_summaries
+        { docId: `verified__${USER_A_UID}__ALL_USD__economic_forecast` },
+        // Foreign UID embedded in ID
+        { docId: `personal__${USER_B_UID}__ALL_USD__economic_forecast` },
+        // Missing reaction horizon on usd_reaction
+        {
+          docId: `personal__${USER_A_UID}__ALL_USD__usd_reaction`,
+          metricScope: 'usd_reaction',
+        },
+        // Unsupported horizon
+        {
+          docId: `personal__${USER_A_UID}__ALL_USD__usd_reaction__5m`,
+          metricScope: 'usd_reaction',
+        },
+        // metricScope mismatch against economic_forecast ID
+        {
+          docId: validEconId,
+          metricScope: 'usd_reaction',
+        },
+        // metricScope mismatch against usd_reaction ID
+        {
+          docId: `personal__${USER_A_UID}__ALL_USD__usd_reaction__15m`,
+          metricScope: 'economic_forecast',
+        },
+        // indicatorScope mismatch against ID segment
+        {
+          docId: validEconId,
+          indicatorScope: INDICATOR_CPI_ID,
+        },
+        // Document ID mismatch against payload.id
+        {
+          docId: validEconId,
+          payloadId: `personal__${USER_A_UID}__${INDICATOR_CPI_ID}__economic_forecast`,
+        },
+      ];
+
+      for (const testCase of invalidIdCases) {
+        await assertFails(
+          setDoc(doc(userADb, 'personal_accuracy_summaries', testCase.docId), {
+            id: testCase.payloadId ?? testCase.docId,
+            ownerUid: USER_A_UID,
+            indicatorScope: testCase.indicatorScope ?? 'ALL_USD',
+            metricScope: testCase.metricScope ?? 'economic_forecast',
+            verificationTier: 'personal_unverified',
+            totalEvaluated: 1,
+            correctCount: 1,
+            incorrectCount: 0,
+            inconclusiveCount: 0,
+            accuracyRate: 1,
+            lastComputedUtc: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      // 4. Invalid / unregistered indicatorScope rejected even with matching canonical ID
+      for (const badScope of ['usd-nonexistent', 'FAKE_SCOPE']) {
+        const badScopeId = `personal__${USER_A_UID}__${badScope}__economic_forecast`;
+        await assertFails(
+          setDoc(doc(userADb, 'personal_accuracy_summaries', badScopeId), {
+            id: badScopeId,
+            ownerUid: USER_A_UID,
+            indicatorScope: badScope,
+            metricScope: 'economic_forecast',
+            verificationTier: 'personal_unverified',
+            totalEvaluated: 1,
+            correctCount: 1,
+            incorrectCount: 0,
+            inconclusiveCount: 0,
+            accuracyRate: 1,
+            lastComputedUtc: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      // 5. Backdated / client-supplied timestamps rejected on create
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: pastTimestamp,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: pastTimestamp,
+        }),
+      );
+
+      // 6. Unverified email user and admin_verified spoofing rejected
+      await assertFails(
+        setDoc(doc(unverifiedDb, 'personal_accuracy_summaries', 'personal__unverified_uid_001__ALL_USD__economic_forecast'), {
+          id: 'personal__unverified_uid_001__ALL_USD__economic_forecast',
+          ownerUid: 'unverified_uid_001',
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 7. Valid canonical creates succeed (ALL_USD + seeded indicator + rational 1/3 rate)
+      await assertSucceeds(
+        setDoc(validEconRef, {
+          id: validEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 4,
+          correctCount: 1,
+          incorrectCount: 2,
+          inconclusiveCount: 1,
+          accuracyRate: 1 / 3,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        setDoc(validCpi1hRef, {
+          id: validCpi1hId,
+          ownerUid: USER_A_UID,
+          indicatorScope: INDICATOR_CPI_ID,
+          metricScope: 'usd_reaction',
+          verificationTier: 'personal_unverified',
+          totalEvaluated: 2,
+          correctCount: 1,
+          incorrectCount: 1,
+          inconclusiveCount: 0,
+          accuracyRate: 0.5,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 8. Adversarial updates rejected (stale rate, mismatched totals, backdated timestamps, missing lastComputedUtc, immutable identity fields)
+      await assertFails(
+        updateDoc(validEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 1 / 3,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validEconRef, {
+          totalEvaluated: 99,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          lastComputedUtc: pastTimestamp,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: pastTimestamp,
+        }),
+      );
+      await assertFails(
+        updateDoc(validEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validEconRef, {
+          ownerUid: USER_B_UID,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validEconRef, {
+          verificationTier: 'admin_verified',
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 9. Valid update succeeds (2/3 accuracy rate)
+      await assertSucceeds(
+        updateDoc(validEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 10. Cross-user isolation & delete denial preserved
+      await assertFails(getDoc(doc(userBDb, 'personal_accuracy_summaries', validEconId)));
+      await assertFails(
+        updateDoc(doc(userBDb, 'personal_accuracy_summaries', validEconId), {
+          totalEvaluated: 4,
+          correctCount: 4,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(deleteDoc(validEconRef));
     });
   });
 

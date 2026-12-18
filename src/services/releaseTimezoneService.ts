@@ -448,3 +448,464 @@ export function formatUtcMsToEasternReleaseTime(
     components: parts,
   };
 }
+
+export type ExplicitUtcParseErrorCode =
+  | 'EMPTY_TIMESTAMP'
+  | 'MISSING_TIMEZONE'
+  | 'INVALID_FORMAT'
+  | 'INVALID_CALENDAR_DATE'
+  | 'INVALID_TIME_OF_DAY'
+  | 'INVALID_UTC_OFFSET'
+  | 'INVALID_UTC_TIMESTAMP';
+
+export interface ExplicitUtcTimestampParseSuccess {
+  ok: true;
+  utcMs: number;
+  utcIso: string;
+  easternIso: string;
+  easternLabel: string;
+  abbreviation: EasternZoneAbbreviation;
+  utcOffset: EasternUtcOffsetLabel;
+  sourceOffsetLabel: string;
+  sourceOffsetMinutes: number;
+  easternInfo: EasternReleaseTimeConversionSuccess;
+}
+
+export interface ExplicitUtcTimestampParseFailure {
+  ok: false;
+  code: ExplicitUtcParseErrorCode;
+  message: string;
+}
+
+export type ExplicitUtcTimestampParseResult =
+  | ExplicitUtcTimestampParseSuccess
+  | ExplicitUtcTimestampParseFailure;
+
+const MAX_UTC_OFFSET_MINUTES = 14 * 60;
+
+const BARE_ISO_DATETIME_NO_TZ_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
+
+const EXPLICIT_UTC_OR_OFFSET_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?([Zz]|([+-])(\d{2}):?(\d{2}))$/;
+
+export function formatEasternReleaseLabel(
+  easternInfo: EasternReleaseTimeConversionSuccess,
+): string {
+  const { components, abbreviation, utcOffset } = easternInfo;
+  const secondsSuffix =
+    components.second !== 0 ? `:${pad2(components.second)}` : '';
+  return `${components.year}-${pad2(components.month)}-${pad2(components.day)} ${pad2(components.hour)}:${pad2(components.minute)}${secondsSuffix} ${abbreviation} (${utcOffset})`;
+}
+
+/**
+ * Strictly parses an ISO-8601 timestamp with an explicit 'Z' or numeric UTC offset.
+ * Rejects bare timestamps without a timezone suffix so Eastern wall-clock inputs
+ * are never silently interpreted as UTC.
+ */
+export function parseExplicitUtcOrOffsetTimestamp(
+  rawInput: string,
+): ExplicitUtcTimestampParseResult {
+  if (typeof rawInput !== 'string') {
+    return {
+      ok: false,
+      code: 'INVALID_FORMAT',
+      message:
+        'Publication timestamp must be an ISO-8601 string with explicit "Z" or numeric offset (e.g. 2026-10-02T12:30:00Z).',
+    };
+  }
+
+  const trimmed = rawInput.trim();
+  if (trimmed.length === 0) {
+    return {
+      ok: false,
+      code: 'EMPTY_TIMESTAMP',
+      message:
+        'Official source publication timestamp (UTC) is required (e.g. 2026-10-02T12:30:00Z).',
+    };
+  }
+
+  if (BARE_ISO_DATETIME_NO_TZ_PATTERN.test(trimmed)) {
+    return {
+      ok: false,
+      code: 'MISSING_TIMEZONE',
+      message:
+        'Timestamp must include an explicit timezone suffix ("Z" or "+HH:MM"/"-HH:MM", e.g. 2026-10-02T12:30:00Z). Bare timestamps are rejected so Eastern times are never silently treated as UTC.',
+    };
+  }
+
+  const match = EXPLICIT_UTC_OR_OFFSET_TIMESTAMP_PATTERN.exec(trimmed);
+  if (!match) {
+    return {
+      ok: false,
+      code: 'INVALID_FORMAT',
+      message:
+        'Use ISO-8601 format with explicit "Z" or numeric offset (e.g. "2026-10-02T12:30:00Z", "2026-10-02T12:30:00.000Z", or "2026-10-02T08:30:00-04:00").',
+    };
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] !== undefined ? Number(match[6]) : 0;
+  const fractionalRaw = match[7];
+  const millisecond =
+    fractionalRaw !== undefined
+      ? Number(fractionalRaw.padEnd(3, '0').slice(0, 3))
+      : 0;
+
+  if (
+    !Number.isInteger(year) ||
+    year < MIN_SUPPORTED_YEAR ||
+    year > MAX_SUPPORTED_YEAR
+  ) {
+    return {
+      ok: false,
+      code: 'INVALID_CALENDAR_DATE',
+      message: `Publication year "${match[1]}" is outside the supported range (${MIN_SUPPORTED_YEAR}–${MAX_SUPPORTED_YEAR}).`,
+    };
+  }
+
+  if (!Number.isInteger(month) || month < 1 || month > 12) {
+    return {
+      ok: false,
+      code: 'INVALID_CALENDAR_DATE',
+      message: `Publication timestamp has an invalid month "${match[2]}" (expected 01–12).`,
+    };
+  }
+
+  const maxDay = getDaysInCalendarMonth(year, month);
+  if (!Number.isInteger(day) || day < 1 || day > maxDay) {
+    return {
+      ok: false,
+      code: 'INVALID_CALENDAR_DATE',
+      message: `Publication timestamp day ${day} is invalid for ${year}-${pad2(month)} (max ${maxDay}).`,
+    };
+  }
+
+  if (
+    !Number.isInteger(hour) ||
+    hour < 0 ||
+    hour > 23 ||
+    !Number.isInteger(minute) ||
+    minute < 0 ||
+    minute > 59 ||
+    !Number.isInteger(second) ||
+    second < 0 ||
+    second > 59 ||
+    !Number.isInteger(millisecond) ||
+    millisecond < 0 ||
+    millisecond > 999
+  ) {
+    return {
+      ok: false,
+      code: 'INVALID_TIME_OF_DAY',
+      message: 'Publication timestamp time-of-day is out of range (expected 00:00:00–23:59:59).',
+    };
+  }
+
+  const tzToken = match[8];
+  let sourceOffsetMinutes = 0;
+  let sourceOffsetLabel = 'Z';
+
+  if (tzToken.toUpperCase() !== 'Z') {
+    const sign = match[9];
+    const offsetHours = Number(match[10]);
+    const offsetMins = Number(match[11]);
+
+    if (
+      !Number.isInteger(offsetHours) ||
+      !Number.isInteger(offsetMins) ||
+      offsetHours < 0 ||
+      offsetHours > 14 ||
+      offsetMins < 0 ||
+      offsetMins > 59 ||
+      (offsetHours === 14 && offsetMins !== 0)
+    ) {
+      return {
+        ok: false,
+        code: 'INVALID_UTC_OFFSET',
+        message: `Timezone offset "${tzToken}" is out of range (expected -14:00 to +14:00 with minutes 00–59).`,
+      };
+    }
+
+    const absOffsetMinutes = offsetHours * 60 + offsetMins;
+    if (absOffsetMinutes > MAX_UTC_OFFSET_MINUTES) {
+      return {
+        ok: false,
+        code: 'INVALID_UTC_OFFSET',
+        message: `Timezone offset "${tzToken}" exceeds maximum bounds (-14:00 to +14:00).`,
+      };
+    }
+
+    sourceOffsetMinutes =
+      absOffsetMinutes === 0 ? 0 : sign === '-' ? -absOffsetMinutes : absOffsetMinutes;
+    sourceOffsetLabel = `${sign}${pad2(offsetHours)}:${pad2(offsetMins)}`;
+  }
+
+  const wallAsUtcMs = Date.UTC(
+    year,
+    month - 1,
+    day,
+    hour,
+    minute,
+    second,
+    millisecond,
+  );
+  const utcMs = wallAsUtcMs - sourceOffsetMinutes * 60_000;
+
+  if (!Number.isFinite(utcMs)) {
+    return {
+      ok: false,
+      code: 'INVALID_UTC_TIMESTAMP',
+      message: 'Unable to resolve official publication timestamp to valid UTC milliseconds.',
+    };
+  }
+
+  const easternInfo = formatUtcMsToEasternReleaseTime(utcMs);
+  if (!easternInfo.ok) {
+    return {
+      ok: false,
+      code:
+        easternInfo.code === 'INVALID_CALENDAR_DATE'
+          ? 'INVALID_CALENDAR_DATE'
+          : 'INVALID_UTC_TIMESTAMP',
+      message: easternInfo.message,
+    };
+  }
+
+  return {
+    ok: true,
+    utcMs: easternInfo.utcMs,
+    utcIso: easternInfo.utcIso,
+    easternIso: easternInfo.easternIso,
+    easternLabel: formatEasternReleaseLabel(easternInfo),
+    abbreviation: easternInfo.abbreviation,
+    utcOffset: easternInfo.utcOffset,
+    sourceOffsetLabel,
+    sourceOffsetMinutes,
+    easternInfo,
+  };
+}
+
+export type PublicationWorkflowType = 'initial_publish' | 'revision';
+
+export type TimestampPlausibilitySeverity = 'warning' | 'high';
+
+export type TimestampPlausibilityWarningCode =
+  | 'ET_AS_UTC_OFFSET_SUSPECTED'
+  | 'BEFORE_SCHEDULED_RELEASE'
+  | 'DELAYED_INITIAL_PUBLICATION'
+  | 'FUTURE_PUBLICATION_TIMESTAMP'
+  | 'INVALID_TIMESTAMP_COMPARISON';
+
+export interface TimestampPlausibilityWarning {
+  code: TimestampPlausibilityWarningCode;
+  severity: TimestampPlausibilitySeverity;
+  title: string;
+  message: string;
+}
+
+export interface AssessPublicationTimestampPlausibilityInput {
+  sourcePublishedUtcMs: number;
+  scheduledReleaseUtcMs: number;
+  nowUtcMs: number;
+  workflowType: PublicationWorkflowType;
+}
+
+export interface TimestampPlausibilityAssessment {
+  workflowType: PublicationWorkflowType;
+  sourcePublishedUtcMs: number;
+  scheduledReleaseUtcMs: number;
+  nowUtcMs: number;
+  deltaFromScheduleMs: number;
+  deltaFromNowMs: number;
+  warnings: TimestampPlausibilityWarning[];
+  hasWarnings: boolean;
+  hasHighSeverityWarnings: boolean;
+  requiresAcknowledgment: boolean;
+  acknowledgmentSignature: string | null;
+}
+
+const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+const ET_OFFSET_MATCH_TOLERANCE_MS = 5 * 60 * 1000;
+const DELAYED_INITIAL_PUBLICATION_THRESHOLD_MS = 15 * 60 * 1000;
+const FUTURE_TIMESTAMP_TOLERANCE_MS = 60 * 1000;
+
+function formatDurationMagnitude(absMs: number): string {
+  const totalSeconds = Math.round(absMs / 1000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const remainingSeconds = totalSeconds % 60;
+  if (totalMinutes < 60) {
+    return remainingSeconds > 0
+      ? `${totalMinutes}m ${remainingSeconds}s`
+      : `${totalMinutes}m`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remainingMinutes = totalMinutes % 60;
+  if (totalHours < 48) {
+    return remainingMinutes > 0
+      ? `${totalHours}h ${remainingMinutes}m`
+      : `${totalHours}h`;
+  }
+  const totalDays = Math.floor(totalHours / 24);
+  const remainingHours = totalHours % 24;
+  return remainingHours > 0
+    ? `${totalDays}d ${remainingHours}h`
+    : `${totalDays}d`;
+}
+
+function formatUtcAndEtReference(utcMs: number): string {
+  const formatted = formatUtcMsToEasternReleaseTime(utcMs);
+  if (formatted.ok) {
+    return `${formatted.utcIso} (${formatEasternReleaseLabel(formatted)})`;
+  }
+  return new Date(utcMs).toISOString();
+}
+
+/**
+ * Assesses plausibility of a candidate official source publication timestamp
+ * before Publish or Revise confirmation without mutating or auto-rejecting
+ * legitimate early, delayed, or exceptional releases.
+ */
+export function assessPublicationTimestampPlausibility(
+  input: AssessPublicationTimestampPlausibilityInput,
+): TimestampPlausibilityAssessment {
+  const { sourcePublishedUtcMs, scheduledReleaseUtcMs, nowUtcMs, workflowType } =
+    input;
+
+  if (
+    !Number.isFinite(sourcePublishedUtcMs) ||
+    !Number.isFinite(scheduledReleaseUtcMs) ||
+    !Number.isFinite(nowUtcMs)
+  ) {
+    const invalidWarning: TimestampPlausibilityWarning = {
+      code: 'INVALID_TIMESTAMP_COMPARISON',
+      severity: 'high',
+      title: 'Timestamp comparison unavailable',
+      message:
+        'Publication, scheduled, or current UTC timestamp is not a finite number; verify timestamp metadata before confirming.',
+    };
+    return {
+      workflowType,
+      sourcePublishedUtcMs,
+      scheduledReleaseUtcMs,
+      nowUtcMs,
+      deltaFromScheduleMs: Number.NaN,
+      deltaFromNowMs: Number.NaN,
+      warnings: [invalidWarning],
+      hasWarnings: true,
+      hasHighSeverityWarnings: true,
+      requiresAcknowledgment: true,
+      acknowledgmentSignature: `high:${workflowType}:invalid:INVALID_TIMESTAMP_COMPARISON`,
+    };
+  }
+
+  const warnings: TimestampPlausibilityWarning[] = [];
+  const deltaFromScheduleMs = sourcePublishedUtcMs - scheduledReleaseUtcMs;
+  const deltaFromNowMs = sourcePublishedUtcMs - nowUtcMs;
+
+  const publishedRef = formatUtcAndEtReference(sourcePublishedUtcMs);
+  const scheduledRef = formatUtcAndEtReference(scheduledReleaseUtcMs);
+
+  const isFourHoursEarly =
+    Math.abs(deltaFromScheduleMs + FOUR_HOURS_MS) <=
+    ET_OFFSET_MATCH_TOLERANCE_MS;
+  const isFiveHoursEarly =
+    Math.abs(deltaFromScheduleMs + FIVE_HOURS_MS) <=
+    ET_OFFSET_MATCH_TOLERANCE_MS;
+  const isFourHoursLate =
+    Math.abs(deltaFromScheduleMs - FOUR_HOURS_MS) <=
+    ET_OFFSET_MATCH_TOLERANCE_MS;
+  const isFiveHoursLate =
+    Math.abs(deltaFromScheduleMs - FIVE_HOURS_MS) <=
+    ET_OFFSET_MATCH_TOLERANCE_MS;
+
+  if (isFourHoursEarly || isFiveHoursEarly) {
+    const matchedHours = isFourHoursEarly ? 4 : 5;
+    const matchedZone = isFourHoursEarly ? 'EDT (-04:00)' : 'EST (-05:00)';
+    warnings.push({
+      code: 'ET_AS_UTC_OFFSET_SUSPECTED',
+      severity: 'high',
+      title: `Suspected Eastern Time entered as UTC (~${matchedHours}h early)`,
+      message: `Entered timestamp ${publishedRef} is ${formatDurationMagnitude(Math.abs(deltaFromScheduleMs))} earlier than scheduled release ${scheduledRef} (~${matchedHours}h ${matchedZone} offset). Check whether an Eastern wall-clock time was mistakenly entered as UTC.`,
+    });
+  } else if (
+    workflowType === 'initial_publish' &&
+    (isFourHoursLate || isFiveHoursLate)
+  ) {
+    const matchedHours = isFourHoursLate ? 4 : 5;
+    const matchedZone = isFourHoursLate ? 'EDT (-04:00)' : 'EST (-05:00)';
+    warnings.push({
+      code: 'ET_AS_UTC_OFFSET_SUSPECTED',
+      severity: 'high',
+      title: `Suspicious ${matchedHours}-hour offset vs. scheduled release`,
+      message: `Entered timestamp ${publishedRef} is ${formatDurationMagnitude(deltaFromScheduleMs)} later than scheduled release ${scheduledRef} (~${matchedHours}h ${matchedZone} shift). Verify UTC/Eastern conversion before publishing.`,
+    });
+  }
+
+  if (deltaFromScheduleMs < 0) {
+    warnings.push({
+      code: 'BEFORE_SCHEDULED_RELEASE',
+      severity: 'high',
+      title:
+        workflowType === 'revision'
+          ? 'Revision timestamp precedes original scheduled release'
+          : 'Publication timestamp is earlier than scheduled release',
+      message:
+        workflowType === 'revision'
+          ? `Revision publication ${publishedRef} is ${formatDurationMagnitude(Math.abs(deltaFromScheduleMs))} earlier than the original scheduled release ${scheduledRef}. Confirm only if verified.`
+          : `Official publication ${publishedRef} is ${formatDurationMagnitude(Math.abs(deltaFromScheduleMs))} earlier than scheduledReleaseUtc ${scheduledRef}. Confirm only if this was a verified early official release.`,
+    });
+  }
+
+  if (
+    workflowType === 'initial_publish' &&
+    deltaFromScheduleMs > DELAYED_INITIAL_PUBLICATION_THRESHOLD_MS
+  ) {
+    warnings.push({
+      code: 'DELAYED_INITIAL_PUBLICATION',
+      severity: 'warning',
+      title: 'Delayed initial publication (>15 minutes after schedule)',
+      message: `Official publication ${publishedRef} is ${formatDurationMagnitude(deltaFromScheduleMs)} later than scheduledReleaseUtc ${scheduledRef}. Verify date/timezone if unexpected, or proceed if the agency published late.`,
+    });
+  }
+
+  if (deltaFromNowMs > FUTURE_TIMESTAMP_TOLERANCE_MS) {
+    const nowRef = formatUtcAndEtReference(nowUtcMs);
+    warnings.push({
+      code: 'FUTURE_PUBLICATION_TIMESTAMP',
+      severity: 'high',
+      title: 'Publication timestamp is in the future (>60s ahead)',
+      message: `Entered timestamp ${publishedRef} is ${formatDurationMagnitude(deltaFromNowMs)} ahead of current UTC time ${nowRef}. Verify date, time, and timezone before confirming.`,
+    });
+  }
+
+  const highCodes = warnings
+    .filter((warning) => warning.severity === 'high')
+    .map((warning) => warning.code)
+    .sort();
+  const hasHighSeverityWarnings = highCodes.length > 0;
+
+  return {
+    workflowType,
+    sourcePublishedUtcMs,
+    scheduledReleaseUtcMs,
+    nowUtcMs,
+    deltaFromScheduleMs,
+    deltaFromNowMs,
+    warnings,
+    hasWarnings: warnings.length > 0,
+    hasHighSeverityWarnings,
+    requiresAcknowledgment: hasHighSeverityWarnings,
+    acknowledgmentSignature: hasHighSeverityWarnings
+      ? `high:${workflowType}:${sourcePublishedUtcMs}:${scheduledReleaseUtcMs}:${highCodes.join(',')}`
+      : null,
+  };
+}

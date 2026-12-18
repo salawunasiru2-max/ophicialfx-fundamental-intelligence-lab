@@ -19,6 +19,7 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
 
@@ -69,6 +70,10 @@ export type AdminMarkerReadResult =
   | { status: 'permission_denied'; message: string }
   | { status: 'error'; message: string };
 
+export interface AdminMarkerReadOptions {
+  retryDelaysMs?: readonly number[];
+}
+
 const VALID_DOC_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
 function readPublicEnv(value: string | undefined): string {
@@ -105,6 +110,20 @@ let initializedAuth: Auth | null = null;
 let initializedDb: Firestore | null = null;
 let initializedGoogleProvider: GoogleAuthProvider | null = null;
 
+function createFirestoreClient(app: FirebaseApp, databaseId: string): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      databaseId,
+    );
+  } catch {
+    return getFirestore(app, databaseId);
+  }
+}
+
 if (firebaseConfigStatus.isConfigured) {
   const options: FirebaseOptions = {
     apiKey,
@@ -115,7 +134,7 @@ if (firebaseConfigStatus.isConfigured) {
 
   initializedApp = getApps().length > 0 ? getApp() : initializeApp(options);
   initializedAuth = getAuth(initializedApp);
-  initializedDb = getFirestore(initializedApp, firestoreDatabaseId);
+  initializedDb = createFirestoreClient(initializedApp, firestoreDatabaseId);
   initializedGoogleProvider = new GoogleAuthProvider();
   initializedGoogleProvider.setCustomParameters({
     prompt: 'select_account',
@@ -223,8 +242,49 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+const DEFAULT_ADMIN_MARKER_RETRY_DELAYS_MS = [300, 700] as const;
+
+function extractFirestoreErrorDetails(error: unknown): {
+  code: string;
+  message: string;
+  resolvedErrorCode: string;
+} {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  const message = error instanceof Error ? error.message : String(error);
+  const isOfflineOrUnavailable =
+    code === 'unavailable' ||
+    message.includes('the client is offline') ||
+    message.includes('Failed to get document from server') ||
+    message.includes('The operation could not be completed');
+  const resolvedErrorCode =
+    code || (isOfflineOrUnavailable ? 'unavailable' : 'unknown');
+
+  return { code, message, resolvedErrorCode };
+}
+
+function isFirestorePermissionDenied(code: string, message: string): boolean {
+  return (
+    code === 'permission-denied' ||
+    message.includes('Missing or insufficient permissions') ||
+    message.includes('PERMISSION_DENIED')
+  );
+}
+
+function waitMs(durationMs: number): Promise<void> {
+  if (durationMs <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    setTimeout(resolve, durationMs);
+  });
+}
+
 export async function readCurrentUserAdminMarker(
   uid: string,
+  options?: AdminMarkerReadOptions,
 ): Promise<AdminMarkerReadResult> {
   if (!initializedDb || !VALID_DOC_ID_PATTERN.test(uid)) {
     return {
@@ -234,53 +294,69 @@ export async function readCurrentUserAdminMarker(
   }
 
   const adminDocRef = doc(initializedDb, 'admins', uid);
+  const retryDelaysMs =
+    options?.retryDelaysMs ?? DEFAULT_ADMIN_MARKER_RETRY_DELAYS_MS;
+  const maxAttempts = 1 + retryDelaysMs.length;
 
-  try {
-    const snapshot = await getDocFromServer(adminDocRef);
-    if (snapshot.exists()) {
-      return { status: 'admin' };
-    }
-    return { status: 'missing' };
-  } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code?: unknown }).code)
-        : '';
-    const message = error instanceof Error ? error.message : String(error);
-    const resolvedErrorCode =
-      code || (message.includes('the client is offline') ? 'unavailable' : 'unknown');
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const snapshot = await getDocFromServer(adminDocRef);
+      if (snapshot.exists()) {
+        return { status: 'admin' };
+      }
+      return { status: 'missing' };
+    } catch (error) {
+      const { code, message, resolvedErrorCode } =
+        extractFirestoreErrorDetails(error);
 
-    console.error(
-      'Firestore Admin Read Error:',
-      JSON.stringify({
+      if (isFirestorePermissionDenied(code, message)) {
+        console.error(
+          'Firestore Admin Read Error:',
+          JSON.stringify({
+            operationType: OperationType.GET,
+            path: 'admins/{uid}',
+            code: resolvedErrorCode,
+          }),
+        );
+        return {
+          status: 'permission_denied',
+          message:
+            'Firestore denied access to /admins/{uid}. Ensure your email is verified and rules are published.',
+        };
+      }
+
+      const isTransientUnavailable = resolvedErrorCode === 'unavailable';
+      const hasMoreAttempts = attempt < maxAttempts - 1;
+      if (isTransientUnavailable && hasMoreAttempts) {
+        await waitMs(retryDelaysMs[attempt] ?? 0);
+        continue;
+      }
+
+      const logPayload = JSON.stringify({
         operationType: OperationType.GET,
         path: 'admins/{uid}',
         code: resolvedErrorCode,
-      }),
-    );
+      });
 
-    if (
-      code === 'permission-denied' ||
-      message.includes('Missing or insufficient permissions') ||
-      message.includes('PERMISSION_DENIED')
-    ) {
-      return {
-        status: 'permission_denied',
-        message:
-          'Firestore denied access to /admins/{uid}. Ensure your email is verified and rules are published.',
-      };
-    }
+      if (isTransientUnavailable) {
+        console.warn('Firestore Admin Read Warning:', logPayload);
+        return {
+          status: 'error',
+          message:
+            'Firestore is currently offline or unreachable. Check your connection and retry.',
+        };
+      }
 
-    if (code === 'unavailable' || message.includes('the client is offline')) {
+      console.error('Firestore Admin Read Error:', logPayload);
       return {
         status: 'error',
-        message: 'Firestore is currently offline or unreachable.',
+        message: 'Unable to verify admin marker document right now.',
       };
     }
-
-    return {
-      status: 'error',
-      message: 'Unable to verify admin marker document right now.',
-    };
   }
+
+  return {
+    status: 'error',
+    message: 'Unable to verify admin marker document right now.',
+  };
 }

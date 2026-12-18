@@ -12,7 +12,7 @@ export function ArchitectureView() {
             Modular Application Architecture
           </h2>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            Designed to keep presentation decoupled from external APIs, databases, and future server-side secrets.
+            Separates client presentation from Firebase Auth/Firestore persistence, on-demand public official-source readers, and optional future server-side services.
           </p>
         </div>
 
@@ -54,7 +54,7 @@ export function ArchitectureView() {
             Zero-Cost & Free-Tier Quota Guardrails
           </h3>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            All planned integrations use free tiers with explicit caching and on-demand execution limits.
+            Active Firebase and public official-source integrations operate within free tiers, while optional server-side AI synthesis remains unimplemented.
           </p>
         </div>
 

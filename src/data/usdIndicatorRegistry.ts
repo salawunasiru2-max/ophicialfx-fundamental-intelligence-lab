@@ -19,7 +19,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'Employment Situation (NFP) Component — Establishment Survey',
     summary:
       'Measures net monthly change in U.S. non-farm payroll employment; primary headline labor demand release within the BLS Employment Situation report.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-unrate',
@@ -34,7 +34,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'Employment Situation (NFP) Component — Household Survey',
     summary:
       'Household survey measure of unemployed persons actively seeking work as a share of the civilian labor force, released concurrently with Non-Farm Payrolls.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-ahe',
@@ -43,13 +43,13 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     pillar: 'Labor Market',
     agency: 'Bureau of Labor Statistics (BLS)',
     cadence: 'Monthly',
-    unitLabel: 'USD / % Change (MoM, YoY)',
+    unitLabel: 'Derived MoM % Change (SA)',
     typicalReleaseEt: 'First Friday, 08:30 ET',
     indicatorRole: 'Direct Release',
     releaseContext: 'Employment Situation (NFP) Component — Wage Pressure',
     summary:
       'Establishment survey measure of average hourly wage growth for private non-farm employees; primary monthly wage inflation component of the NFP release.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-civpart',
@@ -64,7 +64,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'Employment Situation (NFP) Component — Labor Supply',
     summary:
       'Share of the civilian noninstitutional population either employed or actively seeking work; provides labor supply context for interpreting Unemployment Rate moves.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-adp',
@@ -79,7 +79,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'Monthly NER (Distinct from Weekly ADP NER Pulse)',
     summary:
       'Monthly ADP National Employment Report private-sector payroll estimate (distinct from weekly ADP NER Pulse updates); schedule follows official ADP calendar releases rather than a fixed NFP offset.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Manual Entry (No Free Public API)',
   },
   {
     id: 'usd-iclaims',
@@ -94,7 +94,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'Unemployment Insurance Weekly Claims',
     summary:
       'High-frequency weekly gauge of new unemployment insurance filings stored in raw person counts (seasonally adjusted) prior to monthly payroll releases.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Manual Entry (Requires Off-Browser FRED/Federal API)',
   },
   {
     id: 'usd-cclaims',
@@ -109,7 +109,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'Unemployment Insurance Weekly Claims',
     summary:
       'Measures individuals continuing to receive state unemployment benefits after initial filing, stored in raw person counts (seasonally adjusted).',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Manual Entry (Requires Off-Browser FRED/Federal API)',
   },
   {
     id: 'usd-jolts-open',
@@ -124,7 +124,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'Job Openings and Labor Turnover Survey (JOLTS)',
     summary:
       'Tracks unfilled non-farm job openings on the last business day of the reference month; key Federal Reserve gauge of labor demand relative to unemployed workers.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-jolts-hires',
@@ -133,13 +133,13 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     pillar: 'Labor Market',
     agency: 'Bureau of Labor Statistics (BLS)',
     cadence: 'Monthly',
-    unitLabel: 'Millions of Hires / Rate (%)',
+    unitLabel: 'Millions of Hires',
     typicalReleaseEt: 'Monthly, 10:00 ET (1-Month Lag)',
     indicatorRole: 'Supporting Research Indicator',
     releaseContext: 'Job Openings and Labor Turnover Survey (JOLTS)',
     summary:
       'Measures total monthly additions to non-farm payrolls including new and rehired employees; tracks gross hiring velocity.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-jolts-quits',
@@ -148,13 +148,13 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     pillar: 'Labor Market',
     agency: 'Bureau of Labor Statistics (BLS)',
     cadence: 'Monthly',
-    unitLabel: 'Millions of Quits / Rate (%)',
+    unitLabel: 'Millions of Quits',
     typicalReleaseEt: 'Monthly, 10:00 ET (1-Month Lag)',
     indicatorRole: 'Supporting Research Indicator',
     releaseContext: 'Job Openings and Labor Turnover Survey (JOLTS)',
     summary:
       'Tracks voluntary employee separations; widely monitored by policymakers as a forward indicator of worker confidence and wage bargaining pressure.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-eci',
@@ -169,7 +169,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'Quarterly Labor Compensation Benchmark',
     summary:
       'Composition-adjusted quarterly measure of total labor compensation costs across U.S. civilian workers; primary release observations record 3-month % change (QoQ, SA), distinct from the supporting ECI index level (Dec 2005 = 100).',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-cpi-headline',
@@ -178,13 +178,13 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     pillar: 'Inflation & Prices',
     agency: 'Bureau of Labor Statistics (BLS)',
     cadence: 'Monthly',
-    unitLabel: 'Index / % Change (MoM, YoY)',
+    unitLabel: 'Derived MoM % Change (SA)',
     typicalReleaseEt: 'Mid-Month, 08:30 ET',
     indicatorRole: 'Direct Release',
     releaseContext: 'CPI Inflation Release — Headline Basket',
     summary:
       'Measures overall urban consumer price changes across the full basket including food, energy, shelter, core goods, and services.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-cpi-core',
@@ -193,13 +193,13 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     pillar: 'Inflation & Prices',
     agency: 'Bureau of Labor Statistics (BLS)',
     cadence: 'Monthly',
-    unitLabel: 'Index / % Change (MoM, YoY)',
+    unitLabel: 'Derived MoM % Change (SA)',
     typicalReleaseEt: 'Mid-Month, 08:30 ET',
     indicatorRole: 'Direct Release',
     releaseContext: 'CPI Inflation Release — Core Underlying Trend',
     summary:
       'Tracks underlying consumer inflation excluding volatile food and energy components; primary CPI benchmark for monetary policy pricing.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-ppi-headline',
@@ -208,13 +208,13 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     pillar: 'Inflation & Prices',
     agency: 'Bureau of Labor Statistics (BLS)',
     cadence: 'Monthly',
-    unitLabel: 'Index / % Change (MoM, YoY)',
+    unitLabel: 'Derived MoM % Change (SA)',
     typicalReleaseEt: 'Mid-Month, 08:30 ET',
     indicatorRole: 'Direct Release',
     releaseContext: 'PPI Inflation Release — Headline Pipeline',
     summary:
       'Measures average change in selling prices received by domestic producers for final demand goods, services, and construction.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-ppi-core',
@@ -223,13 +223,13 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     pillar: 'Inflation & Prices',
     agency: 'Bureau of Labor Statistics (BLS)',
     cadence: 'Monthly',
-    unitLabel: 'Index / % Change (MoM, YoY)',
+    unitLabel: 'Derived MoM % Change (SA)',
     typicalReleaseEt: 'Mid-Month, 08:30 ET',
     indicatorRole: 'Direct Release',
     releaseContext: 'PPI Inflation Release — Core Pipeline & PCE Inputs',
     summary:
       'Measures wholesale price pressures excluding food and energy; critical research input because select PPI services components feed directly into BEA PCE.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (BLS Public API v1)',
   },
   {
     id: 'usd-pce-headline',
@@ -238,13 +238,13 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     pillar: 'Inflation & Prices',
     agency: 'Bureau of Economic Analysis (BEA)',
     cadence: 'Monthly',
-    unitLabel: 'Index / % Change (MoM, YoY)',
+    unitLabel: 'MoM % Change (Non-Annualized, SA)',
     typicalReleaseEt: 'Late Month, 08:30 ET',
     indicatorRole: 'Direct Release',
     releaseContext: 'PCE Inflation Release — Headline Basket',
     summary:
       'Broad chain-weighted measure of total consumer price inflation capturing dynamic expenditure substitution across all household outlays.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (Public BEA Snapshot)',
   },
   {
     id: 'usd-pce-core',
@@ -253,13 +253,13 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     pillar: 'Inflation & Prices',
     agency: 'Bureau of Economic Analysis (BEA)',
     cadence: 'Monthly',
-    unitLabel: 'Index / % Change (MoM, YoY)',
+    unitLabel: 'MoM % Change (Non-Annualized, SA)',
     typicalReleaseEt: 'Late Month, 08:30 ET',
     indicatorRole: 'Direct Release',
     releaseContext: 'PCE Inflation Release — FOMC Target Benchmark',
     summary:
       'The Federal Reserve’s primary operational inflation gauge excluding food and energy, tracked against the FOMC 2% longer-run inflation objective.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (Public BEA Snapshot)',
   },
   {
     id: 'usd-fomc',
@@ -274,7 +274,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'FOMC Policy Decision',
     summary:
       'Official monetary policy decision setting the overnight federal funds target range; scalar actualValue stores the upper target bound (%) while lower and upper range bounds are preserved in supporting research evidence.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Manual Release Entry (Post-Effective NY Fed EFFR)',
   },
   {
     id: 'usd-gdp',
@@ -289,7 +289,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'National Income and Product Accounts (NIPA)',
     summary:
       'Broadest measure of inflation-adjusted U.S. economic output (annualized QoQ % change via A191RL1Q225SBEA / BEA T10101 Line 1; companion level series GDPC1).',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Automated Prefill (Public BEA Snapshot)',
   },
   {
     id: 'usd-retail',
@@ -304,7 +304,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'Monthly Retail Trade Report',
     summary:
       'Measures nominal consumer spending at retail establishments and food services; actualValue stores derived MoM % change computed from raw RSAFS levels (Millions of USD, SA).',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Manual Entry (Requires Off-Browser FRED/Federal API)',
   },
   {
     id: 'usd-ism-mfg',
@@ -319,7 +319,7 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'ISM Report On Business — Manufacturing',
     summary:
       'Purchasing manager diffusion survey covering new orders, production, employment, supplier deliveries, and prices paid across U.S. manufacturing.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Manual Entry Only (Unsupported Public API)',
   },
   {
     id: 'usd-ism-svc',
@@ -334,6 +334,6 @@ export const USD_INDICATOR_REGISTRY: UsdIndicatorDefinition[] = [
     releaseContext: 'ISM Report On Business — Services',
     summary:
       'Services-sector business activity survey capturing non-manufacturing business activity, new orders, employment, and prices components.',
-    feedStatus: 'Awaiting Stage 2 Data Feed',
+    feedStatus: 'Manual Entry Only (Unsupported Public API)',
   },
 ];

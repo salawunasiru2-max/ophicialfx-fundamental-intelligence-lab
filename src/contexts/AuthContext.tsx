@@ -163,6 +163,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [evaluateUserAccess]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !user || adminStatus !== 'error') {
+      return;
+    }
+
+    let cancelled = false;
+    const handleOnline = () => {
+      if (!cancelled) {
+        void evaluateUserAccess(user, { isCancelled: () => cancelled });
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [user, adminStatus, evaluateUserAccess]);
+
   const handleSignIn = useCallback(async () => {
     if (!firebaseConfigStatus.isConfigured || isSigningIn) {
       return;

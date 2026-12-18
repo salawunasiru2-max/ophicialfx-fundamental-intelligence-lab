@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getOfficialSeriesMapping } from '../../config/officialSeriesMap';
 import { USD_INDICATOR_REGISTRY } from '../../data/usdIndicatorRegistry';
+import {
+  buildInitialPublicationPayload,
+  buildScheduledReleasePayload,
+} from '../adminReleasePayloadBuilder';
 import type { BeaSnapshotFetchSuccess } from '../beaSnapshotConnectorService';
 import type { BlsBrowserGetSuccess } from '../blsDataConnectorService';
 import type { BlsInflationFetchSuccess } from '../blsInflationConnectorService';
@@ -12,10 +17,24 @@ import {
   adaptBlsNfpPrefill,
   adaptManualRequiredIndicatorPrefill,
   adaptNyFedEffrPostEffectiveVerification,
+  classifyIndicatorPrefillSupport,
   listAllIndicatorPrefillSupport,
 } from '../officialReleasePrefillAdapter';
 
+vi.mock('../../config/officialSeriesMap', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../config/officialSeriesMap')>();
+  return {
+    ...actual,
+    getOfficialSeriesMapping: vi.fn((indicatorId: string) =>
+      actual.getOfficialSeriesMapping(indicatorId),
+    ),
+  };
+});
+
 describe('officialReleasePrefillAdapter', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
   it('classifies all 22 indicators cleanly between automated prefill and manual_required', () => {
     const all = listAllIndicatorPrefillSupport();
     expect(all).toHaveLength(USD_INDICATOR_REGISTRY.length);
@@ -43,6 +62,46 @@ describe('officialReleasePrefillAdapter', () => {
         expect(res.actualValueCandidate).toBeNull();
         expect(res.postEffectiveVerificationAvailable).toBe(id === 'usd-fomc');
       }
+    }
+  });
+
+  it('keeps usd-adp verified and manual-only without claiming pending verification', () => {
+    const mapping = getOfficialSeriesMapping('usd-adp');
+    expect(mapping?.verificationStatus).toBe('verified');
+    expect(mapping?.browserAutoPrefillSupported).toBe(false);
+    expect(mapping?.observationTransform).toBe('manual_release_entry');
+
+    const support = classifyIndicatorPrefillSupport('usd-adp');
+    expect(support).not.toBeNull();
+    expect(support).toMatchObject({
+      indicatorId: 'usd-adp',
+      code: 'ADP-EMP',
+      adapterKind: 'manual_required',
+      canAutoPrefill: false,
+      requiresManualEntry: true,
+      manualReasonCode: 'ADP_MANUAL_RELEASE_ENTRY',
+    });
+    expect(support?.rationale).not.toMatch(/pending verification/i);
+    expect(support?.rationale).toContain('verified');
+    expect(support?.rationale).toContain('licensing');
+    expect(support?.rationale).toContain('API-key');
+    expect(support?.rationale).toContain('CORS');
+
+    const adapted = adaptManualRequiredIndicatorPrefill('usd-adp');
+    expect(adapted).toMatchObject({
+      status: 'manual_required',
+      canUseAsPublishCandidate: false,
+      indicatorId: 'usd-adp',
+      code: 'ADP-EMP',
+      actualValueCandidate: null,
+      manualReasonCode: 'ADP_MANUAL_RELEASE_ENTRY',
+    });
+    if (adapted.status === 'manual_required') {
+      expect(adapted.reason).not.toMatch(/pending verification/i);
+      expect(adapted.reason).toContain('verified');
+      expect(adapted.reason).toContain('licensing');
+      expect(adapted.reason).toContain('API-key');
+      expect(adapted.reason).toContain('CORS');
     }
   });
 
@@ -177,6 +236,7 @@ describe('officialReleasePrefillAdapter', () => {
     expect(aheRes.status).toBe('ready');
     if (aheRes.status === 'ready') {
       expect(Object.is(aheRes.actualValueCandidate, 0)).toBe(true);
+      expect(aheRes.unitLabel).toBe('Derived MoM % Change (SA)');
       expect(aheRes.supportingMetadata.isIndexSeries).toBe(false);
       expect(aheRes.supportingMetadata.rawHourlyEarningsUsd).toBe(35.0);
       expect(aheRes.isPreliminary).toBe(true);
@@ -322,6 +382,7 @@ describe('officialReleasePrefillAdapter', () => {
     if (octRes.status === 'ready') {
       expect(octRes.canonicalReleaseId).toBe('usd-ppi-core__2026-10');
       expect(Object.is(octRes.actualValueCandidate, 0)).toBe(true);
+      expect(octRes.unitLabel).toBe('Derived MoM % Change (SA)');
       expect(octRes.isPreliminary).toBe(true);
       expect(octRes.supportingMetadata.derivedYoyPctFromSaIndex).toBe(3.1);
       expect(octRes.supportingMetadata.preliminaryRevisionWindowMonths).toBe(4);
@@ -421,6 +482,173 @@ describe('officialReleasePrefillAdapter', () => {
     expect(unrateWithM13.status).toBe('error');
     if (unrateWithM13.status === 'error') {
       expect(unrateWithM13.errorCode).toBe('INVALID_PERIOD_M13');
+    }
+  });
+
+  it('scales JOLTS Openings, Hires, and Quits from thousands to millions via unitScaleFactor, preserves 0, fails closed on invalid scale factors, and builds publish payload without double scaling', () => {
+    const joltsCases = [
+      {
+        indicatorId: 'usd-jolts-open',
+        code: 'JOLTS-OPEN',
+        seriesId: 'JTS000000000000000JOL',
+        rawUnit: 'Thousands of Openings (SA)',
+        registryUnitLabel: 'Millions of Openings',
+        rawValue: 7744,
+        expectedMillions: 7.744,
+      },
+      {
+        indicatorId: 'usd-jolts-hires',
+        code: 'JOLTS-HIRES',
+        seriesId: 'JTS000000000000000HIL',
+        rawUnit: 'Thousands of Hires (SA)',
+        registryUnitLabel: 'Millions of Hires',
+        rawValue: 5312,
+        expectedMillions: 5.312,
+      },
+      {
+        indicatorId: 'usd-jolts-quits',
+        code: 'JOLTS-QUITS',
+        seriesId: 'JTS000000000000000QUL',
+        rawUnit: 'Thousands of Quits (SA)',
+        registryUnitLabel: 'Millions of Quits',
+        rawValue: 3189,
+        expectedMillions: 3.189,
+      },
+    ] as const;
+
+    const makeJoltsSuccess = (
+      spec: (typeof joltsCases)[number],
+      rawValue: number,
+      period = 'M10',
+    ): BlsBrowserGetSuccess => ({
+      ok: true,
+      transport: 'browser-get-v1',
+      requestUrl: `https://api.bls.gov/publicAPI/v1/timeseries/data/${spec.seriesId}`,
+      indicatorId: spec.indicatorId,
+      code: spec.code,
+      officialSeriesId: spec.seriesId,
+      sourceAgency: 'Bureau of Labor Statistics (BLS)',
+      sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+      sourceAttribution: 'BLS Public Data API v1',
+      retrievedAt: '2026-12-01T15:05:00.000Z',
+      cachedAt: '2026-12-01T15:05:00.000Z',
+      expiresAt: '2026-12-01T15:35:00.000Z',
+      fromCache: false,
+      coalesced: false,
+      threeYearWindowOnly: true,
+      historyLimitNote: '3y',
+      yearsCovered: [2026],
+      blsStatus: 'REQUEST_SUCCEEDED',
+      blsMessages: [],
+      validCount: 1,
+      missingValueCount: 0,
+      isEmpty: false,
+      observations: [
+        {
+          indicatorId: spec.indicatorId,
+          officialSeriesId: spec.seriesId,
+          sourceAgency: 'Bureau of Labor Statistics (BLS)',
+          observationYear: 2026,
+          observationPeriod: period,
+          rawValue,
+          unit: spec.rawUnit,
+          sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+          retrievedAt: '2026-12-01T15:05:00.000Z',
+          validationStatus: 'valid',
+          footnotes: [],
+        },
+      ],
+    });
+
+    for (const spec of joltsCases) {
+      const scaled = adaptBlsDirectSeriesPrefill(
+        makeJoltsSuccess(spec, spec.rawValue),
+      );
+      expect(scaled.status).toBe('ready');
+      if (scaled.status === 'ready') {
+        expect(scaled.unitLabel).toBe(spec.registryUnitLabel);
+        expect(scaled.actualValueCandidate).toBeCloseTo(
+          spec.expectedMillions,
+          6,
+        );
+        expect(scaled.supportingMetadata.rawValue).toBe(spec.rawValue);
+        expect(scaled.supportingMetadata.scaleFactorApplied).toBe(0.001);
+
+        // End-to-end service check: scheduled -> buildInitialPublicationPayload keeps millions without second scaling
+        const scheduledRes = buildScheduledReleasePayload({
+          indicatorId: spec.indicatorId,
+          referencePeriod: scaled.referencePeriod,
+          easternReleaseTime: '2026-12-01 10:00',
+        });
+        expect(scheduledRes.ok).toBe(true);
+        if (scheduledRes.ok) {
+          const publishedRes = buildInitialPublicationPayload(
+            {
+              id: scheduledRes.data.releaseId,
+              indicatorId: scheduledRes.data.payload.indicatorId,
+              indicatorCode: scheduledRes.data.payload.indicatorCode,
+              referencePeriod: scheduledRes.data.payload.referencePeriod,
+              scheduledReleaseUtcMs:
+                scheduledRes.data.payload.scheduledReleaseUtc.utcMs,
+              actualValue: null,
+              revisionNumber: 0,
+              unitLabel: scheduledRes.data.payload.unitLabel,
+              releaseStatus: 'scheduled',
+            },
+            {
+              actualValue: scaled.actualValueCandidate,
+              sourcePublishedUtcMs: Date.UTC(2026, 11, 1, 15, 0, 0),
+              collectedUtcMs: Date.UTC(2026, 11, 1, 15, 5, 0),
+              sourceUrl: scaled.sourceUrl,
+            },
+          );
+          expect(publishedRes.ok).toBe(true);
+          if (publishedRes.ok) {
+            expect(publishedRes.data.patch.actualValue).toBeCloseTo(
+              spec.expectedMillions,
+              6,
+            );
+            expect(publishedRes.data.patch.actualValue).toBe(
+              scaled.actualValueCandidate,
+            );
+          }
+        }
+      }
+
+      // Numeric zero (including -0) remains positive 0 after scaling
+      const zeroScaled = adaptBlsDirectSeriesPrefill(
+        makeJoltsSuccess(spec, -0),
+      );
+      expect(zeroScaled.status).toBe('ready');
+      if (zeroScaled.status === 'ready') {
+        expect(Object.is(zeroScaled.actualValueCandidate, 0)).toBe(true);
+        expect(Object.is(zeroScaled.supportingMetadata.rawValue, 0)).toBe(true);
+        expect(zeroScaled.supportingMetadata.scaleFactorApplied).toBe(0.001);
+      }
+    }
+
+    // Invalid or missing officialSeriesMap.unitScaleFactor fails closed
+    const realHiresMapping = getOfficialSeriesMapping('usd-jolts-hires')!;
+    const invalidScaleFactors: Array<number | undefined> = [
+      undefined,
+      0,
+      -0.001,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ];
+    for (const badScaleFactor of invalidScaleFactors) {
+      vi.mocked(getOfficialSeriesMapping).mockReturnValueOnce({
+        ...realHiresMapping,
+        unitScaleFactor: badScaleFactor,
+      });
+      const failed = adaptBlsDirectSeriesPrefill(
+        makeJoltsSuccess(joltsCases[1], 5312),
+      );
+      expect(failed.status).toBe('error');
+      expect(failed.canUseAsPublishCandidate).toBe(false);
+      if (failed.status === 'error') {
+        expect(failed.errorCode).toBe('INVALID_UNIT_SCALE_FACTOR');
+      }
     }
   });
 
@@ -605,6 +833,53 @@ describe('officialReleasePrefillAdapter', () => {
       expect(gdpRes.actualValueCandidate).toBe(2.8);
       expect(gdpRes.supportingMetadata.isAnnualizedRate).toBe(true);
       expect(gdpRes.warnings).toEqual([]);
+    }
+
+    const headlinePceSnapshot: BeaSnapshotFetchSuccess = {
+      ...beaCorePceStaleDrift,
+      indicatorId: 'usd-pce-headline',
+      registryCode: 'PCE-HEADLINE',
+      snapshotIndicatorCode: 'PCE_HEADLINE',
+      freshnessStatus: 'fresh',
+      snapshotAgeHours: 6,
+      primarySeriesCode: 'DPCERGM',
+      series: [
+        {
+          ...beaCorePceStaleDrift.series[0],
+          seriesCode: 'DPCERGM',
+          seriesRole: 'primary',
+          sourceTable: 'T20807',
+          expectedLine: 1,
+          resolvedLine: 1,
+          lineMatchesExpected: true,
+          isAnnualizedRate: false,
+          unit: 'Monthly Percent Change (MoM %, non-annualized, SA)',
+          observationTransform: 'direct_reported',
+          latestObservation: {
+            period: '2026M10',
+            observationYear: 2026,
+            subPeriod: 'M10',
+            value: 0.2,
+          },
+          observations: [
+            {
+              period: '2026M10',
+              observationYear: 2026,
+              subPeriod: 'M10',
+              value: 0.2,
+            },
+          ],
+        },
+      ],
+    };
+
+    const headlinePceRes = adaptBeaSnapshotPrefill(headlinePceSnapshot);
+    expect(headlinePceRes.status).toBe('ready');
+    if (headlinePceRes.status === 'ready') {
+      expect(headlinePceRes.canonicalReleaseId).toBe('usd-pce-headline__2026-10');
+      expect(headlinePceRes.actualValueCandidate).toBe(0.2);
+      expect(headlinePceRes.unitLabel).toBe('MoM % Change (Non-Annualized, SA)');
+      expect(headlinePceRes.supportingMetadata.isAnnualizedRate).toBe(false);
     }
   });
 

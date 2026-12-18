@@ -281,6 +281,48 @@ const REGISTRY_BY_ID = new Map<string, UsdIndicatorDefinition>(
   USD_INDICATOR_REGISTRY.map((entry) => [entry.id, entry]),
 );
 
+/**
+ * Exact frozen allowlist of legacy `unitLabel` values accepted on pre-existing
+ * JOLTS Hires/Quits release snapshots for initial publication and missing-release
+ * transitions. New scheduled releases always use canonical registry labels, and
+ * official revisions on legacy-labelled JOLTS records fail closed until historical
+ * `actualValue` units are independently verified.
+ */
+export const LEGACY_COMPATIBLE_RELEASE_UNIT_LABELS: Readonly<
+  Record<string, string>
+> = Object.freeze({
+  'usd-jolts-hires': 'Millions of Hires / Rate (%)',
+  'usd-jolts-quits': 'Millions of Quits / Rate (%)',
+});
+
+function getLegacyCompatibleUnitLabel(indicatorId: string): string | null {
+  return Object.prototype.hasOwnProperty.call(
+    LEGACY_COMPATIBLE_RELEASE_UNIT_LABELS,
+    indicatorId,
+  )
+    ? LEGACY_COMPATIBLE_RELEASE_UNIT_LABELS[indicatorId]
+    : null;
+}
+
+function isLegacyCompatibleUnitLabel(
+  indicatorId: string,
+  existingUnitLabel: string,
+): boolean {
+  const legacyLabel = getLegacyCompatibleUnitLabel(indicatorId);
+  return legacyLabel !== null && existingUnitLabel === legacyLabel;
+}
+
+function isCompatibleReleaseUnitLabel(
+  indicatorId: string,
+  existingUnitLabel: string,
+  canonicalUnitLabel: string,
+): boolean {
+  return (
+    existingUnitLabel === canonicalUnitLabel ||
+    isLegacyCompatibleUnitLabel(indicatorId, existingUnitLabel)
+  );
+}
+
 function fail(
   code: PayloadBuilderErrorCode,
   message: string,
@@ -595,7 +637,9 @@ function validateExistingReleaseSnapshot(
       `Existing release indicatorCode "${existing.indicatorCode}" does not match registry code "${def.code}".`,
     );
   }
-  if (existing.unitLabel !== def.unitLabel) {
+  if (
+    !isCompatibleReleaseUnitLabel(def.id, existing.unitLabel, def.unitLabel)
+  ) {
     return fail(
       'INVALID_INDICATOR_METADATA',
       `Existing release unitLabel "${existing.unitLabel}" does not match registry unitLabel "${def.unitLabel}".`,
@@ -879,6 +923,18 @@ export function buildOfficialRevisionPayloads(
   const existingCheck = validateExistingReleaseSnapshot(existingRelease);
   if (!existingCheck.ok) {
     return existingCheck;
+  }
+
+  if (
+    isLegacyCompatibleUnitLabel(
+      existingCheck.data.id,
+      existingRelease.unitLabel,
+    )
+  ) {
+    return fail(
+      'INVALID_INDICATOR_METADATA',
+      `Official revision blocked for legacy-labelled JOLTS release "${existingRelease.id}" (unitLabel: "${existingRelease.unitLabel}"); independently verify historical actualValue units against "${existingCheck.data.unitLabel}" before recording a revision.`,
+    );
   }
 
   const immutableGuard = assertScheduledReleaseUtcImmutable(

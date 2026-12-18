@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
 import type { Timestamp } from 'firebase/firestore';
 import { USD_INDICATOR_REGISTRY } from '../../data/usdIndicatorRegistry';
@@ -104,9 +105,23 @@ function getOutcomeTextClass(outcome: EvaluationOutcome): string {
 
 function formatNullableMetric(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return 'null';
+    return 'N/A';
   }
   return String(normalizeNumericZero(value));
+}
+
+function formatVerificationTierLabel(tier: string): string {
+  return tier === 'admin_verified' ? 'Admin Verified' : 'Personal (Unverified)';
+}
+
+function formatEvaluationSourceLabel(source: string): string {
+  if (source === 'client_browser') {
+    return 'Client Browser';
+  }
+  if (source === 'server_backfill') {
+    return 'Server Backfill';
+  }
+  return source;
 }
 
 function formatAsOfDisplay(ms: number): {
@@ -266,6 +281,7 @@ export function StageEEvaluationPanel({
     Date.now(),
   );
   const [confirmPersistLocked, setConfirmPersistLocked] = useState(false);
+  const [timestampAckKey, setTimestampAckKey] = useState<string | null>(null);
 
   const [localError, setLocalError] = useState<string | null>(null);
   const [localSuccess, setLocalSuccess] = useState<string | null>(null);
@@ -283,6 +299,7 @@ export function StageEEvaluationPanel({
     setQuoteConventionOverride('auto');
     setPreviewAsOfUtcMs(Date.now());
     setConfirmPersistLocked(false);
+    setTimestampAckKey(null);
     setLocalError(null);
     setLocalSuccess(null);
   }, [currentUid, mode, initialForecastId]);
@@ -342,7 +359,7 @@ export function StageEEvaluationPanel({
         matchingRelease.releaseStatus !== 'revised') ||
       matchingRelease.actualValue === null
     ) {
-      return `Requested forecast "${initialForecastId}" cannot be evaluated yet because release "${matchingRelease.id}" has status "${matchingRelease.releaseStatus}" (actualValue: null).`;
+      return `Requested forecast "${initialForecastId}" cannot be evaluated yet because release "${matchingRelease.id}" has status "${matchingRelease.releaseStatus}" (no published actual yet).`;
     }
     return `Requested forecast "${initialForecastId}" does not have a compatible published economic release.`;
   }, [initialForecastId, compatibleForecasts, lockedForecasts, releases]);
@@ -398,11 +415,15 @@ export function StageEEvaluationPanel({
       !compatibleReleasesForForecast.some((r) => r.id === selectedReleaseId)
     ) {
       setSelectedReleaseId(compatibleReleasesForForecast[0].id);
+      setTimestampAckKey(null);
+      setConfirmPersistLocked(false);
     } else if (
       compatibleReleasesForForecast.length === 0 &&
       selectedReleaseId !== ''
     ) {
       setSelectedReleaseId('');
+      setTimestampAckKey(null);
+      setConfirmPersistLocked(false);
     }
   }, [compatibleReleasesForForecast, selectedReleaseId]);
 
@@ -463,6 +484,8 @@ export function StageEEvaluationPanel({
       !availableSnapshots.some((s) => s.key === selectedSnapshotKey)
     ) {
       setSelectedSnapshotKey('none');
+      setTimestampAckKey(null);
+      setConfirmPersistLocked(false);
     }
   }, [availableSnapshots, selectedSnapshotKey]);
 
@@ -470,6 +493,53 @@ export function StageEEvaluationPanel({
     () => availableSnapshots.find((s) => s.key === selectedSnapshotKey) ?? null,
     [availableSnapshots, selectedSnapshotKey],
   );
+
+  const selectedSourcePublishedUtcMs = selectedRelease
+    ? timestampToMillis(selectedRelease.sourcePublishedUtc)
+    : null;
+  const selectedScheduledReleaseUtcMs = selectedRelease
+    ? timestampToMillis(selectedRelease.scheduledReleaseUtc)
+    : null;
+  const selectedSnapshotReleaseUtcMs = selectedSnapshotEntry
+    ? timestampToMillis(selectedSnapshotEntry.doc.releaseTimestampUtc)
+    : null;
+
+  const hasSnapshotTimestampMismatch =
+    selectedSnapshotEntry !== null &&
+    selectedSnapshotReleaseUtcMs !== null &&
+    selectedSourcePublishedUtcMs !== null &&
+    selectedSnapshotReleaseUtcMs !== selectedSourcePublishedUtcMs;
+
+  const hasMissingPublicationWithoutSnapshot =
+    selectedSnapshotEntry === null &&
+    selectedRelease !== null &&
+    selectedSourcePublishedUtcMs === null &&
+    selectedScheduledReleaseUtcMs !== null;
+
+  const expectedTimestampAckKey =
+    hasSnapshotTimestampMismatch &&
+    selectedForecast &&
+    selectedRelease &&
+    selectedSnapshotEntry
+      ? `${selectedForecast.id}|${selectedRelease.id}|rev${selectedRelease.revisionNumber}|${selectedSnapshotEntry.key}|${selectedSnapshotReleaseUtcMs}|${selectedSourcePublishedUtcMs}`
+      : null;
+
+  const isTimestampMismatchAcknowledged =
+    expectedTimestampAckKey !== null &&
+    timestampAckKey === expectedTimestampAckKey;
+
+  const blockedByTimestampAck =
+    hasSnapshotTimestampMismatch && !isTimestampMismatchAcknowledged;
+
+  useEffect(() => {
+    if (
+      timestampAckKey !== null &&
+      timestampAckKey !== expectedTimestampAckKey
+    ) {
+      setTimestampAckKey(null);
+      setConfirmPersistLocked(false);
+    }
+  }, [timestampAckKey, expectedTimestampAckKey]);
 
   const existingEvaluationIds = useMemo(() => {
     const map = new Map<string, EvaluationRecordDoc>();
@@ -631,6 +701,12 @@ export function StageEEvaluationPanel({
       );
       return;
     }
+    if (blockedByTimestampAck) {
+      setLocalError(
+        'Explicitly acknowledge the high-severity snapshot timestamp mismatch warning before creating this evaluation record.',
+      );
+      return;
+    }
     if (!confirmPersistLocked) {
       setConfirmPersistLocked(true);
       return;
@@ -713,11 +789,12 @@ export function StageEEvaluationPanel({
     }
 
     const downgradeSuffix = result.economicScoringDowngradedToInconclusive
-      ? ' Note: range-only economic prediction was persisted as inconclusive under Firestore invariants.'
+      ? ' Note: range-only economic prediction was persisted as inconclusive under evaluation rules.'
       : '';
     setLocalSuccess(
       `Persisted create-only evaluation ${result.evaluationId} (${result.overallStatus}).${downgradeSuffix}`,
     );
+    setTimestampAckKey(null);
     setConfirmPersistLocked(false);
   };
 
@@ -770,8 +847,8 @@ export function StageEEvaluationPanel({
               </h3>
               <p className="text-xs text-neutral-600 dark:text-neutral-400">
                 {isAdminMode
-                  ? 'Uses shared_market_snapshots only · Revision-aware create-only writes.'
-                  : 'Personal unverified record · Uses shared or owned personal snapshots.'}
+                  ? 'Uses Admin Verified shared market snapshots only · Revision-aware create-only outcomes.'
+                  : 'Personal (Unverified) record · Uses shared or owned personal snapshots.'}
               </p>
             </div>
           </div>
@@ -787,7 +864,7 @@ export function StageEEvaluationPanel({
 
           {compatibleForecasts.length === 0 ? (
             <p className="mt-4 text-xs leading-relaxed text-neutral-600 dark:text-neutral-400">
-              No compatible locked forecasts match a published or revised economic release yet. A forecast must have lockState=&quot;locked&quot; and match an official release&apos;s indicator and reference period with non-null actualValue.
+              No compatible locked forecasts match a published or revised economic release yet. A forecast must be permanently locked and match an official release&apos;s indicator and reference period with a published actual value.
             </p>
           ) : (
             <div className="mt-4 space-y-4">
@@ -806,6 +883,7 @@ export function StageEEvaluationPanel({
                     setHasManualSelection(true);
                     setSelectedForecastId(e.target.value);
                     setPreviewAsOfUtcMs(Date.now());
+                    setTimestampAckKey(null);
                     setConfirmPersistLocked(false);
                     setLocalError(null);
                   }}
@@ -820,8 +898,8 @@ export function StageEEvaluationPanel({
                     const def = INDICATOR_BY_ID.get(fc.indicatorId);
                     return (
                       <option key={fc.id} value={fc.id}>
-                        {def?.code ?? fc.indicatorId} · {fc.referencePeriod} ·{' '}
-                        {fc.usdDirectionPrediction} ({fc.id})
+                        {def ? `${def.code} — ${def.name}` : fc.indicatorId} ·{' '}
+                        {fc.referencePeriod} · {fc.usdDirectionPrediction}
                       </option>
                     );
                   })}
@@ -841,17 +919,23 @@ export function StageEEvaluationPanel({
                   disabled={isSubmitting}
                   onChange={(e) => {
                     setSelectedReleaseId(e.target.value);
+                    setTimestampAckKey(null);
                     setConfirmPersistLocked(false);
                     setLocalError(null);
                   }}
                   className="min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-medium text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
                 >
-                  {compatibleReleasesForForecast.map((rel) => (
-                    <option key={rel.id} value={rel.id}>
-                      {rel.id} · rev{rel.revisionNumber} · Actual{' '}
-                      {formatNullableMetric(rel.actualValue)} ({rel.releaseStatus})
-                    </option>
-                  ))}
+                  {compatibleReleasesForForecast.map((rel) => {
+                    const def = INDICATOR_BY_ID.get(rel.indicatorId);
+                    return (
+                      <option key={rel.id} value={rel.id}>
+                        {def ? `${def.code} — ${def.name}` : rel.indicatorCode} ·{' '}
+                        {rel.referencePeriod} · Rev #{rel.revisionNumber} · Actual{' '}
+                        {formatNullableMetric(rel.actualValue)} {rel.unitLabel} (
+                        {rel.releaseStatus})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -905,6 +989,7 @@ export function StageEEvaluationPanel({
                   disabled={isSubmitting}
                   onChange={(e) => {
                     setSelectedSnapshotKey(e.target.value);
+                    setTimestampAckKey(null);
                     setConfirmPersistLocked(false);
                     setLocalError(null);
                   }}
@@ -1016,7 +1101,7 @@ export function StageEEvaluationPanel({
               <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3.5 text-xs dark:border-neutral-800 dark:bg-neutral-900">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="font-semibold text-neutral-900 dark:text-neutral-100">
-                    Pure Deterministic Scoring Preview
+                    Forecast Scoring Preview
                   </p>
                   <button
                     type="button"
@@ -1093,7 +1178,7 @@ export function StageEEvaluationPanel({
                     {previewBuildResult.output
                       .economicScoringDowngradedToInconclusive && (
                       <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-950 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-200">
-                        Range-only forecast (forecastValue === null): economicOutcome downgrades to &ldquo;inconclusive&rdquo; under Firestore schema rules.
+                        Range-only forecast (no point forecast value): the economic outcome is recorded as &ldquo;inconclusive&rdquo; under evaluation rules.
                       </p>
                     )}
 
@@ -1122,6 +1207,132 @@ export function StageEEvaluationPanel({
                 )}
               </div>
 
+              {hasSnapshotTimestampMismatch &&
+                selectedSnapshotReleaseUtcMs !== null &&
+                selectedSourcePublishedUtcMs !== null &&
+                (() => {
+                  const snapshotDisplay = formatAsOfDisplay(
+                    selectedSnapshotReleaseUtcMs,
+                  );
+                  const sourcePublishedDisplay = formatAsOfDisplay(
+                    selectedSourcePublishedUtcMs,
+                  );
+                  return (
+                    <div
+                      role="region"
+                      aria-label="Evaluation timestamp mismatch warning"
+                      className="space-y-2.5 rounded-lg border border-rose-300 bg-rose-50 p-3.5 text-xs text-rose-950 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100"
+                    >
+                      <div className="flex items-start gap-2">
+                        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-700 dark:text-rose-300" />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="font-semibold">
+                            High-Severity Warning: Snapshot &amp; Official Publication Timestamps Differ
+                          </p>
+                          <p className="font-mono text-[11px] leading-relaxed">
+                            Snapshot releaseTimestampUtc:{' '}
+                            {snapshotDisplay.utcIso} (
+                            {snapshotDisplay.easternLabel})
+                          </p>
+                          <p className="font-mono text-[11px] leading-relaxed">
+                            Official sourcePublishedUtc:{' '}
+                            {sourcePublishedDisplay.utcIso} (
+                            {sourcePublishedDisplay.easternLabel})
+                          </p>
+                        </div>
+                      </div>
+
+                      <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed opacity-95">
+                        <li>
+                          The selected market snapshot may be anchored to a different publication time from the verified release publication time.
+                        </li>
+                        <li>
+                          15m, 30m, 1h, and 4h USD market reaction measurements (and horizon elapsedness) may therefore be misaligned.
+                        </li>
+                        <li>
+                          Neither timestamp is automatically modified, and evaluation records are create-only and immutable once persisted.
+                        </li>
+                      </ul>
+
+                      <label
+                        htmlFor={`eval-timestamp-mismatch-ack-${mode}`}
+                        className="flex min-h-[44px] cursor-pointer items-start gap-2.5 rounded-md border border-rose-400/70 bg-white/85 px-2.5 py-2 text-[11px] font-medium leading-relaxed text-neutral-950 dark:border-rose-700 dark:bg-neutral-950/70 dark:text-neutral-100"
+                      >
+                        <input
+                          id={`eval-timestamp-mismatch-ack-${mode}`}
+                          type="checkbox"
+                          checked={isTimestampMismatchAcknowledged}
+                          disabled={isSubmitting}
+                          onChange={(e) => {
+                            setTimestampAckKey(
+                              e.target.checked ? expectedTimestampAckKey : null,
+                            );
+                            if (!e.target.checked) {
+                              setConfirmPersistLocked(false);
+                            }
+                          }}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-rose-700"
+                        />
+                        <span>
+                          I acknowledge that snapshot{' '}
+                          <span className="font-mono font-semibold">
+                            releaseTimestampUtc ({snapshotDisplay.utcIso})
+                          </span>{' '}
+                          differs from verified{' '}
+                          <span className="font-mono font-semibold">
+                            sourcePublishedUtc ({sourcePublishedDisplay.utcIso})
+                          </span>{' '}
+                          and confirm proceeding with this create-only evaluation.
+                        </span>
+                      </label>
+                    </div>
+                  );
+                })()}
+
+              {hasMissingPublicationWithoutSnapshot &&
+                selectedScheduledReleaseUtcMs !== null &&
+                (() => {
+                  const scheduledDisplay = formatAsOfDisplay(
+                    selectedScheduledReleaseUtcMs,
+                  );
+                  return (
+                    <div
+                      role="region"
+                      aria-label="Evaluation missing publication timestamp warning"
+                      className="space-y-2 rounded-lg border border-amber-400 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-600/70 dark:bg-amber-950/40 dark:text-amber-100"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="font-semibold">
+                            Unverified Publication Timestamp — Evaluation Timing Falls Back to Scheduled Release Time
+                          </p>
+                          <p className="font-mono text-[11px] leading-relaxed">
+                            sourcePublishedUtc: unavailable (null) · Fallback
+                            scheduledReleaseUtc: {scheduledDisplay.utcIso} (
+                            {scheduledDisplay.easternLabel})
+                          </p>
+                        </div>
+                      </div>
+
+                      <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed opacity-95">
+                        <li>
+                          Evaluating without a market snapshot while{' '}
+                          <span className="font-mono">sourcePublishedUtc</span>{' '}
+                          is null causes horizon evaluation timing to fall back to{' '}
+                          <span className="font-mono">scheduledReleaseUtc</span>.
+                        </li>
+                        <li>
+                          The actual official publication time has not been verified.
+                        </li>
+                        <li>
+                          15m, 30m, 1h, and 4h horizon elapsedness (pending vs. inconclusive) may be inaccurate.
+                        </li>
+                      </ul>
+                    </div>
+                  );
+                })()}
+
               {confirmPersistLocked &&
                 previewBuildResult.ok &&
                 !previewBuildResult.alreadyPersisted && (
@@ -1130,13 +1341,11 @@ export function StageEEvaluationPanel({
                       Confirm create-only evaluation persistence
                     </p>
                     <p className="break-words text-neutral-700 dark:text-neutral-300">
-                      Persists{' '}
-                      <span className="font-mono">
-                        {previewBuildResult.output.docPath}
-                      </span>{' '}
-                      under verificationTier=&quot;
-                      {previewBuildResult.output.payload.verificationTier}
-                      &quot;.
+                      Persists an{' '}
+                      {formatVerificationTierLabel(
+                        previewBuildResult.output.payload.verificationTier,
+                      )}{' '}
+                      create-only evaluation record.
                     </p>
                     {(isPendingPreview || isSnapshotlessPreview) && (
                       <p
@@ -1152,6 +1361,25 @@ export function StageEEvaluationPanel({
                         {' '}on rev{previewBuildResult.output.revisionNumber} unless a newer official agency revision is later published.
                       </p>
                     )}
+                    {hasSnapshotTimestampMismatch &&
+                      selectedSnapshotReleaseUtcMs !== null &&
+                      selectedSourcePublishedUtcMs !== null && (
+                        <p className="rounded border border-rose-400 bg-white/85 p-2 font-mono text-[11px] font-semibold text-rose-950 dark:border-rose-700 dark:bg-neutral-950/80 dark:text-rose-200">
+                          Timestamp mismatch acknowledged: Snapshot{' '}
+                          {formatAsOfDisplay(selectedSnapshotReleaseUtcMs).utcIso}{' '}
+                          vs. Official{' '}
+                          {formatAsOfDisplay(selectedSourcePublishedUtcMs).utcIso}
+                          .
+                        </p>
+                      )}
+                    {hasMissingPublicationWithoutSnapshot &&
+                      selectedScheduledReleaseUtcMs !== null && (
+                        <p className="rounded border border-amber-400 bg-white/85 p-2 font-mono text-[11px] font-medium text-amber-950 dark:border-amber-600 dark:bg-neutral-950/80 dark:text-amber-200">
+                          Timing fallback notice: Using scheduledReleaseUtc{' '}
+                          {formatAsOfDisplay(selectedScheduledReleaseUtcMs).utcIso}{' '}
+                          (sourcePublishedUtc unverified; horizon elapsedness may be inaccurate).
+                        </p>
+                      )}
                   </div>
                 )}
 
@@ -1161,7 +1389,8 @@ export function StageEEvaluationPanel({
                   disabled={
                     isSubmitting ||
                     !previewBuildResult.ok ||
-                    Boolean(previewBuildResult.alreadyPersisted)
+                    Boolean(previewBuildResult.alreadyPersisted) ||
+                    blockedByTimestampAck
                   }
                   onClick={() => void handleCommitEvaluation()}
                   className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-neutral-950 transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
@@ -1201,11 +1430,11 @@ export function StageEEvaluationPanel({
             <div className="min-w-0">
               <h3 className="font-display text-base font-bold text-neutral-950 dark:text-white">
                 {isAdminMode
-                  ? 'Admin Verified Outcomes (/verified_outcomes)'
-                  : 'Your Personal Evaluations (/personal_evaluations)'}
+                  ? 'Admin Verified Outcomes'
+                  : 'Your Personal Evaluations'}
               </h3>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                Create-only revision-aware records. New official revisions allow separate rev{`{n}`} evaluations.
+                Create-only revision-aware records. New official revisions allow separate evaluations per revision.
               </p>
             </div>
             <button
@@ -1267,12 +1496,13 @@ export function StageEEvaluationPanel({
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="font-mono text-sm font-bold text-neutral-950 dark:text-white">
-                          {def?.code ?? rec.indicatorId} · Horizon{' '}
+                          {def ? `${def.code} — ${def.name}` : rec.indicatorId} · Horizon{' '}
                           {rec.evaluationHorizon}
-                          {parsedId ? ` · rev${parsedId.revisionNumber}` : ''}
+                          {parsedId ? ` · Rev #${parsedId.revisionNumber}` : ''}
                         </p>
                         <p className="mt-0.5 break-words font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
-                          {rec.id} · {rec.verificationTier} · {rec.evaluationSource}
+                          {formatVerificationTierLabel(rec.verificationTier)} ·{' '}
+                          {formatEvaluationSourceLabel(rec.evaluationSource)}
                         </p>
                       </div>
 

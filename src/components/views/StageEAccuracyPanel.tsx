@@ -44,7 +44,7 @@ export function parseSummaryHorizonScope(
 
 function formatAccuracyRate(rate: number | null): string {
   if (rate === null || !Number.isFinite(rate)) {
-    return 'null (N/A)';
+    return 'N/A';
   }
   const pct = normalizeNumericZero(Number((rate * 100).toFixed(2)));
   return `${pct}%`;
@@ -181,7 +181,7 @@ function SummaryBucketTable({
                               {horizon}
                             </td>
                             <td className="py-2.5 pr-3 font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
-                              {summary.ownerUid ?? 'shared (all verified)'}
+                              {summary.ownerUid ?? 'Shared (All Verified)'}
                             </td>
                             <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-neutral-900 dark:text-neutral-100">
                               {normalizeNumericZero(summary.totalEvaluated)}
@@ -464,23 +464,23 @@ export function StageEAccuracyPanel({
       <SummaryBucketTable
         title={
           isAdminMode
-            ? 'Admin Verified Accuracy Summaries (/verified_accuracy_summaries)'
+            ? 'Admin Verified Accuracy Summaries'
             : 'Personal Accuracy Summaries (Personal — Unverified)'
         }
         subtitle={
           isAdminMode
-            ? 'Computed strictly from /verified_outcomes and shared_market_snapshots.'
-            : 'Computed strictly from your /personal_evaluations (never promoted to admin_verified).'
+            ? 'Computed strictly from Admin Verified outcomes and shared market snapshots.'
+            : 'Computed strictly from your Personal Evaluations (never promoted to Admin Verified).'
         }
-        tierNotice={isAdminMode ? 'admin_verified' : 'personal_unverified'}
+        tierNotice={isAdminMode ? 'Admin Verified' : 'Personal (Unverified)'}
         state={primarySummariesState}
       />
 
       {!isAdminMode && secondaryVerifiedSummariesState && (
         <SummaryBucketTable
           title="Admin Verified Accuracy Summaries (Official Read-Only)"
-          subtitle="Published admin-verified accuracy benchmarks from /verified_accuracy_summaries."
-          tierNotice="admin_verified · read-only"
+          subtitle="Published Admin Verified accuracy benchmarks."
+          tierNotice="Admin Verified · Read-Only"
           state={secondaryVerifiedSummariesState}
         />
       )}

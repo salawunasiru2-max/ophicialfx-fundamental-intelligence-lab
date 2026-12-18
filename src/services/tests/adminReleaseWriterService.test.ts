@@ -778,4 +778,94 @@ describe('adminReleaseWriterService (Stage C2-B)', () => {
       expect(mockClearMacroReadSessionCache).not.toHaveBeenCalled();
     });
   });
+
+  describe('E. JOLTS legacy unitLabel compatibility & revision safety', () => {
+    it('publishes and marks missing for legacy JOLTS documents without altering unitLabel, and fails closed on legacy-labelled revisions', async () => {
+      const scheduledMs = Date.UTC(2026, 9, 6, 14, 0, 0);
+      mockStore.docs.set('economic_releases/usd-jolts-hires__2026-08', {
+        id: 'usd-jolts-hires__2026-08',
+        indicatorId: 'usd-jolts-hires',
+        indicatorCode: 'JOLTS-HIRES',
+        referencePeriod: '2026-08',
+        scheduledReleaseUtc: MockTimestamp.fromMillis(scheduledMs),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'Millions of Hires / Rate (%)',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: MockTimestamp.fromMillis(scheduledMs - 86_400_000),
+        updatedAt: MockTimestamp.fromMillis(scheduledMs - 86_400_000),
+      });
+      mockStore.docs.set('economic_releases/usd-jolts-quits__2026-08', {
+        id: 'usd-jolts-quits__2026-08',
+        indicatorId: 'usd-jolts-quits',
+        indicatorCode: 'JOLTS-QUITS',
+        referencePeriod: '2026-08',
+        scheduledReleaseUtc: MockTimestamp.fromMillis(scheduledMs),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'Millions of Quits / Rate (%)',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: MockTimestamp.fromMillis(scheduledMs - 86_400_000),
+        updatedAt: MockTimestamp.fromMillis(scheduledMs - 86_400_000),
+      });
+
+      const pubRes = await publishInitialRelease({
+        indicatorId: 'usd-jolts-hires',
+        referencePeriod: '2026-08',
+        actualValue: 5.31,
+        sourcePublishedUtcMs: scheduledMs,
+        sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+        confirmWrite: true,
+      });
+      expect(pubRes.ok).toBe(true);
+      if (pubRes.ok) {
+        expect(pubRes.document.actualValue).toBe(5.31);
+        expect(pubRes.document.unitLabel).toBe('Millions of Hires / Rate (%)');
+      }
+
+      const missingRes = await markReleaseMissing({
+        indicatorId: 'usd-jolts-quits',
+        referencePeriod: '2026-08',
+        confirmWrite: true,
+      });
+      expect(missingRes.ok).toBe(true);
+      if (missingRes.ok) {
+        expect(missingRes.document.releaseStatus).toBe('missing');
+        expect(missingRes.document.actualValue).toBeNull();
+      }
+
+      vi.clearAllMocks();
+
+      // Revision of the legacy-labelled JOLTS Hires document must fail closed without touching actualValue
+      const revAttempt = await recordOfficialRevision({
+        indicatorId: 'usd-jolts-hires',
+        referencePeriod: '2026-08',
+        newValue: 5.42,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 3, 14, 0, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/jolts.nr0.htm',
+        confirmWrite: true,
+      });
+      expect(revAttempt.ok).toBe(false);
+      if (!revAttempt.ok) {
+        expect(revAttempt.reason).toBe('validation_error');
+        expect(revAttempt.errorCode).toBe('INVALID_INDICATOR_METADATA');
+        expect(revAttempt.committed).toBe(false);
+      }
+      expect(mockWriteBatchCommit).not.toHaveBeenCalled();
+      expect(
+        mockStore.docs.get('economic_releases/usd-jolts-hires__2026-08')
+          ?.actualValue,
+      ).toBe(5.31);
+    });
+  });
 });

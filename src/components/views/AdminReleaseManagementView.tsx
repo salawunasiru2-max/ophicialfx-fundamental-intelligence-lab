@@ -57,9 +57,15 @@ import {
   type MarketSnapshotMutationResult,
 } from '../../services/marketSnapshotService';
 import {
+  assessPublicationTimestampPlausibility,
+  convertEasternWallClockToUtc,
+  formatEasternReleaseLabel,
   formatUtcMsToEasternReleaseTime,
-  getDaysInCalendarMonth,
+  parseExplicitUtcOrOffsetTimestamp,
   type DstDisambiguationPolicy,
+  type EasternZoneAbbreviation,
+  type EasternUtcOffsetLabel,
+  type TimestampPlausibilityAssessment,
 } from '../../services/releaseTimezoneService';
 import type {
   EconomicReleaseDoc,
@@ -68,6 +74,7 @@ import type {
   ReleaseRevisionDoc,
   UsdIndicatorDefinition,
 } from '../../types/macro';
+import { AdminIndicatorSeedDryRunCard } from './AdminIndicatorSeedDryRunCard';
 import {
   AdminOfficialPrefillPanel,
   type AdminOfficialPrefillApplyPayload,
@@ -121,8 +128,20 @@ const INDICATOR_BY_ID = new Map<string, UsdIndicatorDefinition>(
 );
 
 const STRICT_NUMBER_PATTERN = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
-const UTC_TIMESTAMP_INPUT_PATTERN =
-  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:\d{2})?$/i;
+
+type PublicationTimestampInputMode = 'eastern' | 'utc';
+
+type ResolvedPublicationTimestamp =
+  | {
+      ok: true;
+      utcMs: number;
+      utcIso: string;
+      easternIso: string;
+      easternLabel: string;
+      abbreviation: EasternZoneAbbreviation;
+      utcOffset: EasternUtcOffsetLabel;
+    }
+  | { ok: false; message: string };
 
 function timestampToMillis(ts: Timestamp | null | undefined): number | null {
   if (!ts) {
@@ -149,8 +168,8 @@ function formatReleaseTimestamps(ms: number | null): {
 } {
   if (ms === null) {
     return {
-      utcIso: 'Unpublished (null)',
-      easternLabel: 'Unpublished (null)',
+      utcIso: 'Unpublished',
+      easternLabel: 'Unpublished',
     };
   }
   const formatted = formatUtcMsToEasternReleaseTime(ms);
@@ -193,69 +212,80 @@ function parseStrictNumericInput(
   return { ok: true, value: normalizeNumericZero(parsed) };
 }
 
-function parseUtcTimestampInput(
-  raw: string,
-):
-  | { ok: true; utcMs: number; utcIso: string; easternLabel: string }
-  | { ok: false; message: string } {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
+function resolveEasternPublicationTimestamp(
+  dateRaw: string,
+  timeRaw: string,
+  disambiguation: DstDisambiguationPolicy,
+  contextLabel: string,
+): ResolvedPublicationTimestamp {
+  const dateTrimmed = dateRaw.trim();
+  const timeTrimmed = timeRaw.trim();
+
+  if (dateTrimmed.length === 0 && timeTrimmed.length === 0) {
     return {
       ok: false,
-      message:
-        'Official source publication timestamp (UTC) is required (e.g. 2026-10-02T12:30:00Z).',
+      message: `${contextLabel} date and time (America/New_York) are required (e.g. 2026-10-02 and 08:30).`,
+    };
+  }
+  if (dateTrimmed.length === 0) {
+    return {
+      ok: false,
+      message: `${contextLabel} date (ET, YYYY-MM-DD) is required.`,
+    };
+  }
+  if (timeTrimmed.length === 0) {
+    return {
+      ok: false,
+      message: `${contextLabel} time (America/New_York, HH:mm or HH:mm:ss) is required.`,
+    };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateTrimmed)) {
+    return {
+      ok: false,
+      message: `${contextLabel} date (ET) must use format "YYYY-MM-DD" (e.g. 2026-10-02).`,
+    };
+  }
+  if (/\s/.test(timeTrimmed)) {
+    return {
+      ok: false,
+      message: `${contextLabel} time (America/New_York) must use "HH:mm" or "HH:mm:ss" without spaces or timezone suffixes.`,
     };
   }
 
-  const match = UTC_TIMESTAMP_INPUT_PATTERN.exec(trimmed);
-  if (!match) {
-    return {
-      ok: false,
-      message:
-        'Use UTC format "YYYY-MM-DDTHH:mm:ssZ" or "YYYY-MM-DD HH:mm" (interpreted in UTC).',
-    };
+  const converted = convertEasternWallClockToUtc(
+    `${dateTrimmed} ${timeTrimmed}`,
+    { disambiguation },
+  );
+  if (!converted.ok) {
+    return { ok: false, message: converted.message };
   }
 
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = match[6] !== undefined ? Number(match[6]) : 0;
-  const suffix = match[7];
-
-  if (month < 1 || month > 12) {
-    return { ok: false, message: 'Publication timestamp has an invalid month.' };
-  }
-  const maxDay = getDaysInCalendarMonth(year, month);
-  if (day < 1 || day > maxDay) {
-    return {
-      ok: false,
-      message: `Publication timestamp day ${day} is invalid for ${year}-${String(month).padStart(2, '0')} (max ${maxDay}).`,
-    };
-  }
-  if (hour > 23 || minute > 59 || second > 59) {
-    return { ok: false, message: 'Publication timestamp time-of-day is out of range.' };
-  }
-
-  let utcMs: number;
-  if (!suffix || suffix.toUpperCase() === 'Z') {
-    utcMs = Date.UTC(year, month - 1, day, hour, minute, second);
-  } else {
-    const normalizedIso = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${String(second).padStart(2, '0')}${suffix}`;
-    utcMs = Date.parse(normalizedIso);
-  }
-
-  if (!Number.isFinite(utcMs)) {
-    return { ok: false, message: 'Unable to parse official publication timestamp.' };
-  }
-
-  const formatted = formatReleaseTimestamps(utcMs);
   return {
     ok: true,
-    utcMs,
-    utcIso: formatted.utcIso,
-    easternLabel: formatted.easternLabel,
+    utcMs: converted.utcMs,
+    utcIso: converted.utcIso,
+    easternIso: converted.easternIso,
+    easternLabel: formatEasternReleaseLabel(converted),
+    abbreviation: converted.abbreviation,
+    utcOffset: converted.utcOffset,
+  };
+}
+
+function resolveStrictUtcPublicationTimestamp(
+  rawInput: string,
+): ResolvedPublicationTimestamp {
+  const parsed = parseExplicitUtcOrOffsetTimestamp(rawInput);
+  if (!parsed.ok) {
+    return { ok: false, message: parsed.message };
+  }
+  return {
+    ok: true,
+    utcMs: parsed.utcMs,
+    utcIso: parsed.utcIso,
+    easternIso: parsed.easternIso,
+    easternLabel: parsed.easternLabel,
+    abbreviation: parsed.abbreviation,
+    utcOffset: parsed.utcOffset,
   };
 }
 
@@ -313,9 +343,147 @@ function formatWriteFailureMessage(failure: AdminReleaseWriteFailure): string {
 
 function formatReleaseValue(value: number | null, unitLabel: string): string {
   if (value === null) {
-    return 'Missing / N/A (null)';
+    return 'Missing / N/A';
   }
   return `${String(normalizeNumericZero(value))} ${unitLabel}`;
+}
+
+interface PublicationPlausibilityPanelProps {
+  assessment: TimestampPlausibilityAssessment;
+  utcIso: string;
+  easternLabel: string;
+  checkboxId: string;
+  isAcknowledged: boolean;
+  isDisabled: boolean;
+  variant: 'draft' | 'confirm';
+  onToggleAcknowledgment?: (checked: boolean) => void;
+}
+
+function PublicationPlausibilityPanel({
+  assessment,
+  utcIso,
+  easternLabel,
+  checkboxId,
+  isAcknowledged,
+  isDisabled,
+  variant,
+  onToggleAcknowledgment,
+}: PublicationPlausibilityPanelProps) {
+  if (!assessment.hasWarnings) {
+    return null;
+  }
+
+  const isHigh = assessment.hasHighSeverityWarnings;
+
+  if (variant === 'confirm') {
+    return (
+      <div
+        role="region"
+        aria-label="Commit timestamp plausibility confirmation summary"
+        className={`space-y-1.5 rounded-md border p-2.5 text-[11px] ${
+          isHigh
+            ? 'border-rose-500/70 bg-rose-950/60 text-rose-100'
+            : 'border-amber-500/60 bg-amber-950/50 text-amber-100'
+        }`}
+      >
+        <p className="font-semibold">
+          {isHigh
+            ? 'High-Severity Timestamp Warning Active'
+            : 'Advisory Timestamp Notice'}
+        </p>
+        <p className="font-mono text-neutral-100">
+          UTC: {utcIso} | ET: {easternLabel}
+        </p>
+        <ul className="list-disc space-y-1 pl-4 text-neutral-200">
+          {assessment.warnings.map((warning) => (
+            <li key={warning.code}>
+              <span className="font-semibold">{warning.title}:</span>{' '}
+              {warning.message}
+            </li>
+          ))}
+        </ul>
+        {assessment.requiresAcknowledgment && (
+          <p className="font-semibold text-amber-200">
+            {isAcknowledged
+              ? `Acknowledged for ${utcIso} (ET: ${easternLabel}).`
+              : 'Explicit high-severity warning acknowledgment is required before committing.'}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="region"
+      aria-label="Publication timestamp plausibility warnings"
+      className={`space-y-2.5 rounded-lg border p-3 text-xs ${
+        isHigh
+          ? 'border-rose-300 bg-rose-50 text-rose-950 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100'
+          : 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/30 dark:text-amber-100'
+      }`}
+    >
+      <div className="flex items-start gap-2">
+        {isHigh ? (
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-700 dark:text-rose-300" />
+        ) : (
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+        )}
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="font-semibold">
+            {isHigh
+              ? 'High-Severity Publication Timestamp Warning'
+              : 'Publication Timestamp Plausibility Notice'}
+          </p>
+          <p className="font-mono text-[11px] opacity-90">
+            Timestamp under review — UTC: {utcIso} | ET: {easternLabel}
+          </p>
+        </div>
+      </div>
+
+      <ul className="space-y-1.5">
+        {assessment.warnings.map((warning) => (
+          <li
+            key={warning.code}
+            className="rounded-md border border-current/15 bg-white/70 px-2.5 py-2 dark:bg-neutral-950/50"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider">
+                {warning.severity === 'high' ? 'High Severity' : 'Advisory'} ·{' '}
+                {warning.code}
+              </span>
+              <span className="font-semibold">{warning.title}</span>
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed opacity-90">
+              {warning.message}
+            </p>
+          </li>
+        ))}
+      </ul>
+
+      {assessment.requiresAcknowledgment && onToggleAcknowledgment && (
+        <label
+          htmlFor={checkboxId}
+          className="flex min-h-[44px] cursor-pointer items-start gap-2.5 rounded-md border border-rose-400/70 bg-white/85 px-2.5 py-2 text-[11px] font-medium leading-relaxed text-neutral-950 dark:border-rose-700 dark:bg-neutral-950/70 dark:text-neutral-100"
+        >
+          <input
+            id={checkboxId}
+            type="checkbox"
+            checked={isAcknowledged}
+            disabled={isDisabled}
+            onChange={(e) => onToggleAcknowledgment(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-rose-700"
+          />
+          <span>
+            I acknowledge the high-severity warning(s) above and confirm that{' '}
+            <span className="font-mono font-semibold">{utcIso}</span> (
+            <span className="font-mono font-semibold">{easternLabel}</span>) is
+            the genuine official source publication timestamp.
+          </span>
+        </label>
+      )}
+    </div>
+  );
 }
 
 export function AdminReleaseManagementView() {
@@ -402,8 +570,17 @@ export function AdminReleaseManagementView() {
   const [publishActualInput, setPublishActualInput] = useState<string>('');
   const [publishSourceUrlInput, setPublishSourceUrlInput] =
     useState<string>('');
+  const [publishTimestampMode, setPublishTimestampMode] =
+    useState<PublicationTimestampInputMode>('eastern');
+  const [publishDateEt, setPublishDateEt] = useState<string>('');
+  const [publishTimeEt, setPublishTimeEt] = useState<string>('');
+  const [publishDstPolicy, setPublishDstPolicy] =
+    useState<DstDisambiguationPolicy>('reject');
   const [publishSourceUtcInput, setPublishSourceUtcInput] =
     useState<string>('');
+  const [publishWarningAckKey, setPublishWarningAckKey] = useState<
+    string | null
+  >(null);
   const [publishPreviewLocked, setPublishPreviewLocked] = useState(false);
 
   // Workflow C: Mark Missing selection
@@ -414,7 +591,16 @@ export function AdminReleaseManagementView() {
   const [reviseReleaseId, setReviseReleaseId] = useState<string>('');
   const [reviseNewValueInput, setReviseNewValueInput] = useState<string>('');
   const [reviseSourceUrlInput, setReviseSourceUrlInput] = useState<string>('');
+  const [reviseTimestampMode, setReviseTimestampMode] =
+    useState<PublicationTimestampInputMode>('eastern');
+  const [reviseDateEt, setReviseDateEt] = useState<string>('');
+  const [reviseTimeEt, setReviseTimeEt] = useState<string>('');
+  const [reviseDstPolicy, setReviseDstPolicy] =
+    useState<DstDisambiguationPolicy>('reject');
   const [reviseSourceUtcInput, setReviseSourceUtcInput] = useState<string>('');
+  const [reviseWarningAckKey, setReviseWarningAckKey] = useState<
+    string | null
+  >(null);
   const [reviseNoteInput, setReviseNoteInput] = useState<string>('');
   const [revisePreviewLocked, setRevisePreviewLocked] = useState(false);
 
@@ -703,9 +889,11 @@ export function AdminReleaseManagementView() {
     ) {
       setPublishReleaseId(publishEligibleReleases[0].id);
       setPublishPreviewLocked(false);
+      setPublishWarningAckKey(null);
     } else if (publishEligibleReleases.length === 0 && publishReleaseId !== '') {
       setPublishReleaseId('');
       setPublishPreviewLocked(false);
+      setPublishWarningAckKey(null);
     }
   }, [publishEligibleReleases, publishReleaseId]);
 
@@ -729,9 +917,11 @@ export function AdminReleaseManagementView() {
     ) {
       setReviseReleaseId(reviseEligibleReleases[0].id);
       setRevisePreviewLocked(false);
+      setReviseWarningAckKey(null);
     } else if (reviseEligibleReleases.length === 0 && reviseReleaseId !== '') {
       setReviseReleaseId('');
       setRevisePreviewLocked(false);
+      setReviseWarningAckKey(null);
     }
   }, [reviseEligibleReleases, reviseReleaseId]);
 
@@ -773,6 +963,55 @@ export function AdminReleaseManagementView() {
     [publishEligibleReleases, publishReleaseId],
   );
 
+  const publishTimestampResolution = useMemo(() => {
+    if (publishTimestampMode === 'eastern') {
+      return resolveEasternPublicationTimestamp(
+        publishDateEt,
+        publishTimeEt,
+        publishDstPolicy,
+        'Official source publication',
+      );
+    }
+    return resolveStrictUtcPublicationTimestamp(publishSourceUtcInput);
+  }, [
+    publishTimestampMode,
+    publishDateEt,
+    publishTimeEt,
+    publishDstPolicy,
+    publishSourceUtcInput,
+  ]);
+
+  const currentUtcMs = Date.now();
+
+  const publishScheduledMs = selectedPublishRelease
+    ? timestampToMillis(selectedPublishRelease.scheduledReleaseUtc)
+    : null;
+
+  const publishPlausibility = useMemo(() => {
+    if (!publishTimestampResolution.ok || publishScheduledMs === null) {
+      return null;
+    }
+    return assessPublicationTimestampPlausibility({
+      sourcePublishedUtcMs: publishTimestampResolution.utcMs,
+      scheduledReleaseUtcMs: publishScheduledMs,
+      nowUtcMs: currentUtcMs,
+      workflowType: 'initial_publish',
+    });
+  }, [publishTimestampResolution, publishScheduledMs, currentUtcMs]);
+
+  const publishExpectedAckKey =
+    selectedPublishRelease && publishPlausibility?.acknowledgmentSignature
+      ? `${selectedPublishRelease.id}|${publishPlausibility.acknowledgmentSignature}`
+      : null;
+
+  const publishWarningsAcknowledged =
+    publishExpectedAckKey !== null &&
+    publishWarningAckKey === publishExpectedAckKey;
+
+  const publishBlockedByWarningAck = Boolean(
+    publishPlausibility?.requiresAcknowledgment && !publishWarningsAcknowledged,
+  );
+
   const publishValidation = useMemo(() => {
     if (!selectedPublishRelease) {
       return null;
@@ -791,13 +1030,12 @@ export function AdminReleaseManagementView() {
     if (!numericCheck.ok) {
       return { ok: false as const, message: numericCheck.message };
     }
-    const utcCheck = parseUtcTimestampInput(publishSourceUtcInput);
-    if (!utcCheck.ok) {
-      return { ok: false as const, message: utcCheck.message };
+    if (!publishTimestampResolution.ok) {
+      return { ok: false as const, message: publishTimestampResolution.message };
     }
     const built = buildInitialPublicationPayload(snapshot, {
       actualValue: numericCheck.value,
-      sourcePublishedUtcMs: utcCheck.utcMs,
+      sourcePublishedUtcMs: publishTimestampResolution.utcMs,
       collectedUtcMs: snapshot.scheduledReleaseUtcMs,
       sourceUrl: publishSourceUrlInput,
     });
@@ -807,14 +1045,14 @@ export function AdminReleaseManagementView() {
     return {
       ok: true as const,
       build: built.data,
-      parsedUtc: utcCheck,
+      parsedUtc: publishTimestampResolution,
       release: selectedPublishRelease,
     };
   }, [
     selectedPublishRelease,
     publishActualInput,
     publishSourceUrlInput,
-    publishSourceUtcInput,
+    publishTimestampResolution,
   ]);
 
   // Derived Missing Draft Preview via Stage C2-A pure builder
@@ -853,6 +1091,53 @@ export function AdminReleaseManagementView() {
     [reviseEligibleReleases, reviseReleaseId],
   );
 
+  const reviseTimestampResolution = useMemo(() => {
+    if (reviseTimestampMode === 'eastern') {
+      return resolveEasternPublicationTimestamp(
+        reviseDateEt,
+        reviseTimeEt,
+        reviseDstPolicy,
+        'Revision publication',
+      );
+    }
+    return resolveStrictUtcPublicationTimestamp(reviseSourceUtcInput);
+  }, [
+    reviseTimestampMode,
+    reviseDateEt,
+    reviseTimeEt,
+    reviseDstPolicy,
+    reviseSourceUtcInput,
+  ]);
+
+  const reviseScheduledMs = selectedReviseRelease
+    ? timestampToMillis(selectedReviseRelease.scheduledReleaseUtc)
+    : null;
+
+  const revisePlausibility = useMemo(() => {
+    if (!reviseTimestampResolution.ok || reviseScheduledMs === null) {
+      return null;
+    }
+    return assessPublicationTimestampPlausibility({
+      sourcePublishedUtcMs: reviseTimestampResolution.utcMs,
+      scheduledReleaseUtcMs: reviseScheduledMs,
+      nowUtcMs: currentUtcMs,
+      workflowType: 'revision',
+    });
+  }, [reviseTimestampResolution, reviseScheduledMs, currentUtcMs]);
+
+  const reviseExpectedAckKey =
+    selectedReviseRelease && revisePlausibility?.acknowledgmentSignature
+      ? `${selectedReviseRelease.id}|${revisePlausibility.acknowledgmentSignature}`
+      : null;
+
+  const reviseWarningsAcknowledged =
+    reviseExpectedAckKey !== null &&
+    reviseWarningAckKey === reviseExpectedAckKey;
+
+  const reviseBlockedByWarningAck = Boolean(
+    revisePlausibility?.requiresAcknowledgment && !reviseWarningsAcknowledged,
+  );
+
   const reviseValidation = useMemo(() => {
     if (!selectedReviseRelease) {
       return null;
@@ -871,9 +1156,8 @@ export function AdminReleaseManagementView() {
     if (!numericCheck.ok) {
       return { ok: false as const, message: numericCheck.message };
     }
-    const utcCheck = parseUtcTimestampInput(reviseSourceUtcInput);
-    if (!utcCheck.ok) {
-      return { ok: false as const, message: utcCheck.message };
+    if (!reviseTimestampResolution.ok) {
+      return { ok: false as const, message: reviseTimestampResolution.message };
     }
     const trimmedNote = reviseNoteInput.trim();
     if (trimmedNote.length === 0) {
@@ -892,7 +1176,7 @@ export function AdminReleaseManagementView() {
 
     const built = buildOfficialRevisionPayloads(snapshot, {
       newValue: numericCheck.value,
-      sourcePublishedUtcMs: utcCheck.utcMs,
+      sourcePublishedUtcMs: reviseTimestampResolution.utcMs,
       collectedUtcMs: snapshot.scheduledReleaseUtcMs,
       sourceUrl: reviseSourceUrlInput,
       revisionNote: trimmedNote,
@@ -904,14 +1188,14 @@ export function AdminReleaseManagementView() {
     return {
       ok: true as const,
       build: built.data,
-      parsedUtc: utcCheck,
+      parsedUtc: reviseTimestampResolution,
       release: selectedReviseRelease,
     };
   }, [
     selectedReviseRelease,
     reviseNewValueInput,
     reviseSourceUrlInput,
-    reviseSourceUtcInput,
+    reviseTimestampResolution,
     reviseNoteInput,
   ]);
 
@@ -956,7 +1240,8 @@ export function AdminReleaseManagementView() {
         kind: 'success',
         actionLabel: 'Scheduled Release Created',
         releaseId: result.releaseId,
-        detail: `Verified on server (${result.docPath}) with status "scheduled", actualValue: null, and revisionNumber: 0.`,
+        detail:
+          'Verified on server with status "scheduled", no published actual yet, and revision #0.',
       });
       await loadReleases({ forceRefresh: true });
     } finally {
@@ -971,7 +1256,8 @@ export function AdminReleaseManagementView() {
       submitLockRef.current ||
       isSubmitting ||
       !publishPreviewLocked ||
-      !publishValidation?.ok
+      !publishValidation?.ok ||
+      publishBlockedByWarningAck
     ) {
       return;
     }
@@ -1005,14 +1291,18 @@ export function AdminReleaseManagementView() {
       }
 
       setPublishPreviewLocked(false);
+      setPublishWarningAckKey(null);
       setPublishActualInput('');
       setPublishSourceUrlInput('');
+      setPublishDateEt('');
+      setPublishTimeEt('');
+      setPublishDstPolicy('reject');
       setPublishSourceUtcInput('');
       setWriteFeedback({
         kind: 'success',
         actionLabel: 'Official Actual Published',
         releaseId: result.releaseId,
-        detail: `Verified on server: actualValue=${String(build.patch.actualValue)} ${release.unitLabel}, status "released", scheduledReleaseUtc preserved.`,
+        detail: `Verified on server: ${String(normalizeNumericZero(build.patch.actualValue))} ${release.unitLabel}, status "released", scheduled release timestamp preserved.`,
       });
       await loadReleases({ forceRefresh: true });
     } finally {
@@ -1081,7 +1371,8 @@ export function AdminReleaseManagementView() {
         kind: 'success',
         actionLabel: 'Release Marked Missing',
         releaseId: result.releaseId,
-        detail: `Verified on server: status updated to "missing", actualValue remains null (not 0), and scheduledReleaseUtc remains immutable.`,
+        detail:
+          'Verified on server: status updated to "missing", no numeric actual recorded, and scheduled release timestamp preserved.',
       });
       await loadReleases({ forceRefresh: true });
     } finally {
@@ -1096,7 +1387,8 @@ export function AdminReleaseManagementView() {
       submitLockRef.current ||
       isSubmitting ||
       !revisePreviewLocked ||
-      !reviseValidation?.ok
+      !reviseValidation?.ok ||
+      reviseBlockedByWarningAck
     ) {
       return;
     }
@@ -1137,8 +1429,12 @@ export function AdminReleaseManagementView() {
       }
 
       setRevisePreviewLocked(false);
+      setReviseWarningAckKey(null);
       setReviseNewValueInput('');
       setReviseSourceUrlInput('');
+      setReviseDateEt('');
+      setReviseTimeEt('');
+      setReviseDstPolicy('reject');
       setReviseSourceUtcInput('');
       setReviseNoteInput('');
       setWriteFeedback({
@@ -1146,7 +1442,7 @@ export function AdminReleaseManagementView() {
         actionLabel: 'Official Revision Recorded',
         releaseId: result.releaseId,
         revisionId: result.revisionId,
-        detail: `Verified atomic batch commit (${result.revisionDocPath}): ${String(build.revisionPayload.previousValue)} -> ${String(build.revisionPayload.newValue)} ${release.unitLabel}.`,
+        detail: `Verified atomic revision (${result.revisionId}): ${String(normalizeNumericZero(build.revisionPayload.previousValue))} -> ${String(normalizeNumericZero(build.revisionPayload.newValue))} ${release.unitLabel}.`,
       });
       await loadReleases({ forceRefresh: true });
       await loadRevisionsForRelease(result.releaseId, { forceRefresh: true });
@@ -1347,7 +1643,7 @@ export function AdminReleaseManagementView() {
                     ? 'Sign in with an email-verified Admin account to view and manage official economic releases.'
                     : !isEmailVerified
                       ? 'Email verification is required in your active Firebase ID token before accessing Admin release tools.'
-                      : `Current account status (${adminStatus}) does not grant Admin write authorization for /economic_releases.`}
+                      : `Current account status (${adminStatus}) does not grant Admin write authorization for official economic releases.`}
             </p>
           </div>
         </div>
@@ -1365,7 +1661,7 @@ export function AdminReleaseManagementView() {
         <div className="flex flex-col justify-between gap-4 border-b border-neutral-200 pb-5 sm:flex-row sm:items-center dark:border-neutral-800">
           <div className="min-w-0">
             <p className="font-mono text-xs font-semibold tracking-wider text-amber-700 uppercase dark:text-amber-400">
-              OPHICIALFX ADMIN CONSOLE · /ECONOMIC_RELEASES
+              OPHICIALFX ADMIN CONSOLE · ECONOMIC RELEASES
             </p>
             <h2 className="mt-1 font-display text-xl font-bold text-neutral-950 sm:text-2xl dark:text-white">
               Economic Release Management
@@ -1612,7 +1908,7 @@ export function AdminReleaseManagementView() {
                   </h3>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
-                  Converts U.S. Eastern wall-clock time (EST/EDT) into immutable UTC and initializes `actualValue: null`, `revisionNumber: 0`.
+                  Converts U.S. Eastern wall-clock time (EST/EDT) into immutable UTC and initializes the release as unpublished (revision #0).
                 </p>
               </div>
 
@@ -1622,7 +1918,7 @@ export function AdminReleaseManagementView() {
                     htmlFor="schedule-indicator"
                     className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
                   >
-                    USD Macro Indicator (22-Indicator Registry)
+                    USD Macro Indicator ({USD_INDICATOR_REGISTRY.length}-Indicator Registry)
                   </label>
                   <select
                     id="schedule-indicator"
@@ -1781,8 +2077,8 @@ export function AdminReleaseManagementView() {
                       UTC: {scheduleValidation.data.easternScheduleInfo.utcIso}
                     </p>
                     <p className="text-neutral-700 dark:text-neutral-300">
-                      Initial Status: scheduled · actualValue: null ·
-                      revisionNumber: 0
+                      Initial Status: scheduled · No actual published yet ·
+                      Revision #0
                     </p>
                   </div>
                 )}
@@ -1808,7 +2104,7 @@ export function AdminReleaseManagementView() {
                       Confirm Firestore Creation ({scheduleValidation?.ok ? scheduleValidation.data.releaseId : ''})
                     </p>
                     <p className="text-[11px] leading-relaxed text-neutral-300">
-                      Once created, `scheduledReleaseUtc` is immutable and duplicate IDs cannot be overwritten.
+                      Once created, the scheduled release timestamp is immutable and duplicate releases cannot be overwritten.
                     </p>
                     <div className="flex flex-col gap-2 sm:flex-row">
                       <button
@@ -1846,13 +2142,13 @@ export function AdminReleaseManagementView() {
                   </h3>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
-                  Transitions an existing `scheduled` or `missing` release to `released` once with verified HTTPS agency URL and publication timestamp. Preserves numeric `0`.
+                  Transitions a scheduled or missing release to released once with a verified HTTPS agency URL and publication timestamp (valid zero readings are supported).
                 </p>
               </div>
 
               {publishEligibleReleases.length === 0 ? (
                 <p className="rounded-lg border border-neutral-200 bg-neutral-50 p-4 text-xs leading-relaxed text-neutral-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
-                  No `scheduled` or `missing` releases with null actuals are currently awaiting initial publication. Create a scheduled release first.
+                  No scheduled or missing releases without an actual value are currently awaiting initial publication. Create a scheduled release first.
                 </p>
               ) : (
                 <div className="space-y-3.5">
@@ -1870,14 +2166,19 @@ export function AdminReleaseManagementView() {
                       onChange={(e) => {
                         setPublishReleaseId(e.target.value);
                         setPublishPreviewLocked(false);
+                        setPublishWarningAckKey(null);
                       }}
                       className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-xs text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
                     >
-                      {publishEligibleReleases.map((rel) => (
-                        <option key={rel.id} value={rel.id}>
-                          {rel.id} ({rel.releaseStatus})
-                        </option>
-                      ))}
+                      {publishEligibleReleases.map((rel) => {
+                        const def = INDICATOR_BY_ID.get(rel.indicatorId);
+                        return (
+                          <option key={rel.id} value={rel.id}>
+                            {def ? `${def.code} — ${def.name}` : rel.indicatorCode} ·{' '}
+                            {rel.referencePeriod} ({rel.releaseStatus})
+                          </option>
+                        );
+                      })}
                     </select>
                     {selectedPublishRelease && (
                       <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
@@ -1946,29 +2247,189 @@ export function AdminReleaseManagementView() {
                     />
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="publish-source-utc"
-                      className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
-                    >
-                      Official Source Publication Timestamp (UTC)
-                    </label>
-                    <input
-                      id="publish-source-utc"
-                      type="text"
-                      value={publishSourceUtcInput}
-                      disabled={isSubmitting}
-                      onChange={(e) => {
-                        setPublishSourceUtcInput(e.target.value);
-                        setPublishPreviewLocked(false);
-                      }}
-                      placeholder="2026-10-02T12:30:00Z"
-                      className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-xs text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
-                    />
+                  <div className="space-y-2.5">
+                    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
+                      <span className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                        Official Source Publication Timestamp
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Publish timestamp input mode"
+                        className="inline-flex rounded-lg border border-neutral-300 bg-neutral-100 p-0.5 dark:border-neutral-700 dark:bg-neutral-900"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={publishTimestampMode === 'eastern'}
+                          disabled={isSubmitting}
+                          onClick={() => {
+                            setPublishTimestampMode('eastern');
+                            setPublishPreviewLocked(false);
+                            setPublishWarningAckKey(null);
+                          }}
+                          className={`min-h-[44px] rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                            publishTimestampMode === 'eastern'
+                              ? 'bg-neutral-950 text-white dark:bg-amber-500 dark:text-neutral-950'
+                              : 'text-neutral-700 hover:text-neutral-950 dark:text-neutral-300 dark:hover:text-white'
+                          }`}
+                        >
+                          America/New_York (ET)
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={publishTimestampMode === 'utc'}
+                          disabled={isSubmitting}
+                          onClick={() => {
+                            setPublishTimestampMode('utc');
+                            setPublishPreviewLocked(false);
+                            setPublishWarningAckKey(null);
+                          }}
+                          className={`min-h-[44px] rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                            publishTimestampMode === 'utc'
+                              ? 'bg-neutral-950 text-white dark:bg-amber-500 dark:text-neutral-950'
+                              : 'text-neutral-700 hover:text-neutral-950 dark:text-neutral-300 dark:hover:text-white'
+                          }`}
+                        >
+                          UTC / ISO-8601
+                        </button>
+                      </div>
+                    </div>
+
+                    {publishTimestampMode === 'eastern' ? (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label
+                              htmlFor="publish-date-et"
+                              className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                            >
+                              Publication Date (ET)
+                            </label>
+                            <input
+                              id="publish-date-et"
+                              type="text"
+                              value={publishDateEt}
+                              disabled={isSubmitting}
+                              onChange={(e) => {
+                                setPublishDateEt(e.target.value);
+                                setPublishPreviewLocked(false);
+                                setPublishWarningAckKey(null);
+                              }}
+                              placeholder="YYYY-MM-DD"
+                              className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-sm text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="publish-time-et"
+                              className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                            >
+                              Publication Time (America/New_York)
+                            </label>
+                            <input
+                              id="publish-time-et"
+                              type="text"
+                              value={publishTimeEt}
+                              disabled={isSubmitting}
+                              onChange={(e) => {
+                                setPublishTimeEt(e.target.value);
+                                setPublishPreviewLocked(false);
+                                setPublishWarningAckKey(null);
+                              }}
+                              placeholder="08:30 or 08:30:00"
+                              className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-sm text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="publish-dst-policy"
+                            className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                          >
+                            Publication DST Fall-Back Ambiguity Handling
+                          </label>
+                          <select
+                            id="publish-dst-policy"
+                            value={publishDstPolicy}
+                            disabled={isSubmitting}
+                            onChange={(e) => {
+                              setPublishDstPolicy(
+                                e.target.value as DstDisambiguationPolicy,
+                              );
+                              setPublishPreviewLocked(false);
+                              setPublishWarningAckKey(null);
+                            }}
+                            className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                          >
+                            <option value="reject">
+                              Reject ambiguous 01:xx fall-back times (Recommended)
+                            </option>
+                            <option value="prefer_edt">Prefer EDT (-04:00)</option>
+                            <option value="prefer_est">Prefer EST (-05:00)</option>
+                          </select>
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <label
+                          htmlFor="publish-source-utc"
+                          className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                        >
+                          Official Source Publication Timestamp (UTC)
+                        </label>
+                        <input
+                          id="publish-source-utc"
+                          type="text"
+                          value={publishSourceUtcInput}
+                          disabled={isSubmitting}
+                          onChange={(e) => {
+                            setPublishSourceUtcInput(e.target.value);
+                            setPublishPreviewLocked(false);
+                            setPublishWarningAckKey(null);
+                          }}
+                          placeholder="2026-10-02T12:30:00Z"
+                          className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-xs text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                        />
+                        <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
+                          Requires explicit &quot;Z&quot; or numeric offset (e.g. .000Z or -04:00). Bare wall-clock times are rejected.
+                        </p>
+                      </div>
+                    )}
+
+                    {publishTimestampResolution.ok && (
+                      <p className="rounded-md border border-neutral-200 bg-neutral-50 px-2.5 py-1.5 font-mono text-[11px] text-neutral-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
+                        Resolved UTC: {publishTimestampResolution.utcIso} · Eastern:{' '}
+                        {publishTimestampResolution.easternLabel}
+                      </p>
+                    )}
+
+                    {publishTimestampResolution.ok &&
+                      publishPlausibility?.hasWarnings && (
+                        <PublicationPlausibilityPanel
+                          assessment={publishPlausibility}
+                          utcIso={publishTimestampResolution.utcIso}
+                          easternLabel={publishTimestampResolution.easternLabel}
+                          checkboxId="publish-plausibility-ack"
+                          isAcknowledged={publishWarningsAcknowledged}
+                          isDisabled={isSubmitting}
+                          variant="draft"
+                          onToggleAcknowledgment={(checked) => {
+                            setPublishWarningAckKey(
+                              checked ? publishExpectedAckKey : null,
+                            );
+                            if (!checked) {
+                              setPublishPreviewLocked(false);
+                            }
+                          }}
+                        />
+                      )}
                   </div>
 
                   {(publishActualInput.length > 0 ||
                     publishSourceUrlInput.length > 0 ||
+                    publishDateEt.length > 0 ||
+                    publishTimeEt.length > 0 ||
                     publishSourceUtcInput.length > 0) &&
                     publishValidation &&
                     !publishValidation.ok && (
@@ -1991,8 +2452,10 @@ export function AdminReleaseManagementView() {
                         {publishValidation.release.unitLabel}
                       </p>
                       <p className="font-mono text-neutral-700 dark:text-neutral-300">
-                        Published UTC: {publishValidation.parsedUtc.utcIso} (
-                        {publishValidation.parsedUtc.easternLabel})
+                        Published UTC: {publishValidation.parsedUtc.utcIso}
+                      </p>
+                      <p className="font-mono text-neutral-700 dark:text-neutral-300">
+                        Eastern Time: {publishValidation.parsedUtc.easternLabel}
                       </p>
                       <p className="break-all font-mono text-neutral-700 dark:text-neutral-300">
                         Source: {publishValidation.build.patch.sourceUrl}
@@ -2003,9 +2466,16 @@ export function AdminReleaseManagementView() {
                   {!publishPreviewLocked ? (
                     <button
                       type="button"
-                      disabled={isSubmitting || !publishValidation?.ok}
+                      disabled={
+                        isSubmitting ||
+                        !publishValidation?.ok ||
+                        publishBlockedByWarningAck
+                      }
                       onClick={() => {
-                        if (publishValidation?.ok) {
+                        if (
+                          publishValidation?.ok &&
+                          !publishBlockedByWarningAck
+                        ) {
                           setPublishPreviewLocked(true);
                           setWriteFeedback({ kind: 'idle' });
                         }
@@ -2019,13 +2489,37 @@ export function AdminReleaseManagementView() {
                       <p className="text-xs font-semibold text-amber-300">
                         Confirm Official Initial Publication
                       </p>
+                      {publishValidation?.ok && (
+                        <p className="font-mono text-[11px] text-neutral-200">
+                          {publishValidation.parsedUtc.utcIso} ·{' '}
+                          {publishValidation.parsedUtc.easternLabel}
+                        </p>
+                      )}
+                      {publishTimestampResolution.ok &&
+                        publishPlausibility?.hasWarnings && (
+                          <PublicationPlausibilityPanel
+                            assessment={publishPlausibility}
+                            utcIso={publishTimestampResolution.utcIso}
+                            easternLabel={
+                              publishTimestampResolution.easternLabel
+                            }
+                            checkboxId="publish-plausibility-ack-confirm"
+                            isAcknowledged={publishWarningsAcknowledged}
+                            isDisabled={isSubmitting}
+                            variant="confirm"
+                          />
+                        )}
                       <p className="text-[11px] leading-relaxed text-neutral-300">
                         Subsequent corrections require an append-only official revision record.
                       </p>
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <button
                           type="button"
-                          disabled={isSubmitting}
+                          disabled={
+                            isSubmitting ||
+                            !publishValidation?.ok ||
+                            publishBlockedByWarningAck
+                          }
                           aria-busy={isSubmitting}
                           onClick={() => void handleConfirmPublishInitial()}
                           className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-neutral-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
@@ -2061,13 +2555,13 @@ export function AdminReleaseManagementView() {
                   </h3>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
-                  Transitions an unreleased `scheduled` entry to `missing`. Missing preserves `actualValue: null` and never substitutes numeric `0`.
+                  Transitions an unreleased scheduled entry to missing. Missing releases keep no numeric actual rather than substituting 0.
                 </p>
               </div>
 
               {missingEligibleReleases.length === 0 ? (
                 <p className="rounded-lg border border-neutral-200 bg-neutral-50 p-4 text-xs leading-relaxed text-neutral-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
-                  No `scheduled` releases with null actuals are available to mark as missing.
+                  No scheduled releases without an actual value are available to mark as missing.
                 </p>
               ) : (
                 <div className="space-y-3.5">
@@ -2088,11 +2582,15 @@ export function AdminReleaseManagementView() {
                       }}
                       className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-xs text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
                     >
-                      {missingEligibleReleases.map((rel) => (
-                        <option key={rel.id} value={rel.id}>
-                          {rel.id} ({rel.indicatorCode} · {rel.referencePeriod})
-                        </option>
-                      ))}
+                      {missingEligibleReleases.map((rel) => {
+                        const def = INDICATOR_BY_ID.get(rel.indicatorId);
+                        return (
+                          <option key={rel.id} value={rel.id}>
+                            {def ? `${def.code} — ${def.name}` : rel.indicatorCode} ·{' '}
+                            {rel.referencePeriod}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
 
@@ -2138,7 +2636,7 @@ export function AdminReleaseManagementView() {
                         Confirm Missing Status ({selectedMissingRelease?.id})
                       </p>
                       <p className="text-[11px] leading-relaxed text-neutral-300">
-                        `actualValue` remains null (never converted to 0) and official actual publication remains possible later.
+                        The actual value remains empty (never converted to 0) and official actual publication remains possible later.
                       </p>
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <button
@@ -2179,13 +2677,13 @@ export function AdminReleaseManagementView() {
                   </h3>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
-                  Atomically updates the parent release and appends an immutable `rev-&#123;n&#125;` document. Historical revisions cannot be edited or deleted.
+                  Atomically updates the release and appends an immutable revision record. Historical revisions cannot be edited or deleted.
                 </p>
               </div>
 
               {reviseEligibleReleases.length === 0 ? (
                 <p className="rounded-lg border border-neutral-200 bg-neutral-50 p-4 text-xs leading-relaxed text-neutral-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
-                  No published (`released` or `revised`) releases exist yet to revise.
+                  No published (released or revised) releases exist yet to revise.
                 </p>
               ) : (
                 <div className="space-y-3.5">
@@ -2203,15 +2701,21 @@ export function AdminReleaseManagementView() {
                       onChange={(e) => {
                         setReviseReleaseId(e.target.value);
                         setRevisePreviewLocked(false);
+                        setReviseWarningAckKey(null);
                       }}
                       className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-xs text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
                     >
-                      {reviseEligibleReleases.map((rel) => (
-                        <option key={rel.id} value={rel.id}>
-                          {rel.id} (Current: {String(rel.actualValue)} · rev #
-                          {rel.revisionNumber})
-                        </option>
-                      ))}
+                      {reviseEligibleReleases.map((rel) => {
+                        const def = INDICATOR_BY_ID.get(rel.indicatorId);
+                        return (
+                          <option key={rel.id} value={rel.id}>
+                            {def ? `${def.code} — ${def.name}` : rel.indicatorCode} ·{' '}
+                            {rel.referencePeriod} (Current:{' '}
+                            {formatReleaseValue(rel.actualValue, rel.unitLabel)} ·
+                            Rev #{rel.revisionNumber})
+                          </option>
+                        );
+                      })}
                     </select>
                     {selectedReviseRelease && (
                       <p className="mt-1 font-mono text-[11px] text-neutral-600 dark:text-neutral-300">
@@ -2268,25 +2772,183 @@ export function AdminReleaseManagementView() {
                     />
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="revise-source-utc"
-                      className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
-                    >
-                      Revision Publication Timestamp (UTC)
-                    </label>
-                    <input
-                      id="revise-source-utc"
-                      type="text"
-                      value={reviseSourceUtcInput}
-                      disabled={isSubmitting}
-                      onChange={(e) => {
-                        setReviseSourceUtcInput(e.target.value);
-                        setRevisePreviewLocked(false);
-                      }}
-                      placeholder="2026-11-06T13:30:00Z"
-                      className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-xs text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
-                    />
+                  <div className="space-y-2.5">
+                    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
+                      <span className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                        Revision Publication Timestamp
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Revision timestamp input mode"
+                        className="inline-flex rounded-lg border border-neutral-300 bg-neutral-100 p-0.5 dark:border-neutral-700 dark:bg-neutral-900"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={reviseTimestampMode === 'eastern'}
+                          disabled={isSubmitting}
+                          onClick={() => {
+                            setReviseTimestampMode('eastern');
+                            setRevisePreviewLocked(false);
+                            setReviseWarningAckKey(null);
+                          }}
+                          className={`min-h-[44px] rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                            reviseTimestampMode === 'eastern'
+                              ? 'bg-neutral-950 text-white dark:bg-amber-500 dark:text-neutral-950'
+                              : 'text-neutral-700 hover:text-neutral-950 dark:text-neutral-300 dark:hover:text-white'
+                          }`}
+                        >
+                          America/New_York (ET)
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={reviseTimestampMode === 'utc'}
+                          disabled={isSubmitting}
+                          onClick={() => {
+                            setReviseTimestampMode('utc');
+                            setRevisePreviewLocked(false);
+                            setReviseWarningAckKey(null);
+                          }}
+                          className={`min-h-[44px] rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                            reviseTimestampMode === 'utc'
+                              ? 'bg-neutral-950 text-white dark:bg-amber-500 dark:text-neutral-950'
+                              : 'text-neutral-700 hover:text-neutral-950 dark:text-neutral-300 dark:hover:text-white'
+                          }`}
+                        >
+                          UTC / ISO-8601
+                        </button>
+                      </div>
+                    </div>
+
+                    {reviseTimestampMode === 'eastern' ? (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label
+                              htmlFor="revise-date-et"
+                              className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                            >
+                              Revision Publication Date (ET)
+                            </label>
+                            <input
+                              id="revise-date-et"
+                              type="text"
+                              value={reviseDateEt}
+                              disabled={isSubmitting}
+                              onChange={(e) => {
+                                setReviseDateEt(e.target.value);
+                                setRevisePreviewLocked(false);
+                                setReviseWarningAckKey(null);
+                              }}
+                              placeholder="YYYY-MM-DD"
+                              className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-sm text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="revise-time-et"
+                              className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                            >
+                              Revision Publication Time (America/New_York)
+                            </label>
+                            <input
+                              id="revise-time-et"
+                              type="text"
+                              value={reviseTimeEt}
+                              disabled={isSubmitting}
+                              onChange={(e) => {
+                                setReviseTimeEt(e.target.value);
+                                setRevisePreviewLocked(false);
+                                setReviseWarningAckKey(null);
+                              }}
+                              placeholder="08:30 or 08:30:00"
+                              className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-sm text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="revise-dst-policy"
+                            className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                          >
+                            Revision DST Fall-Back Ambiguity Handling
+                          </label>
+                          <select
+                            id="revise-dst-policy"
+                            value={reviseDstPolicy}
+                            disabled={isSubmitting}
+                            onChange={(e) => {
+                              setReviseDstPolicy(
+                                e.target.value as DstDisambiguationPolicy,
+                              );
+                              setRevisePreviewLocked(false);
+                              setReviseWarningAckKey(null);
+                            }}
+                            className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                          >
+                            <option value="reject">
+                              Reject ambiguous 01:xx fall-back times (Recommended)
+                            </option>
+                            <option value="prefer_edt">Prefer EDT (-04:00)</option>
+                            <option value="prefer_est">Prefer EST (-05:00)</option>
+                          </select>
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <label
+                          htmlFor="revise-source-utc"
+                          className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                        >
+                          Revision Publication Timestamp (UTC)
+                        </label>
+                        <input
+                          id="revise-source-utc"
+                          type="text"
+                          value={reviseSourceUtcInput}
+                          disabled={isSubmitting}
+                          onChange={(e) => {
+                            setReviseSourceUtcInput(e.target.value);
+                            setRevisePreviewLocked(false);
+                            setReviseWarningAckKey(null);
+                          }}
+                          placeholder="2026-11-06T13:30:00Z"
+                          className="mt-1.5 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-xs text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                        />
+                        <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
+                          Requires explicit &quot;Z&quot; or numeric offset (e.g. .000Z or -05:00). Bare wall-clock times are rejected.
+                        </p>
+                      </div>
+                    )}
+
+                    {reviseTimestampResolution.ok && (
+                      <p className="rounded-md border border-neutral-200 bg-neutral-50 px-2.5 py-1.5 font-mono text-[11px] text-neutral-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
+                        Resolved UTC: {reviseTimestampResolution.utcIso} · Eastern:{' '}
+                        {reviseTimestampResolution.easternLabel}
+                      </p>
+                    )}
+
+                    {reviseTimestampResolution.ok &&
+                      revisePlausibility?.hasWarnings && (
+                        <PublicationPlausibilityPanel
+                          assessment={revisePlausibility}
+                          utcIso={reviseTimestampResolution.utcIso}
+                          easternLabel={reviseTimestampResolution.easternLabel}
+                          checkboxId="revise-plausibility-ack"
+                          isAcknowledged={reviseWarningsAcknowledged}
+                          isDisabled={isSubmitting}
+                          variant="draft"
+                          onToggleAcknowledgment={(checked) => {
+                            setReviseWarningAckKey(
+                              checked ? reviseExpectedAckKey : null,
+                            );
+                            if (!checked) {
+                              setRevisePreviewLocked(false);
+                            }
+                          }}
+                        />
+                      )}
                   </div>
 
                   <div>
@@ -2313,6 +2975,8 @@ export function AdminReleaseManagementView() {
 
                   {(reviseNewValueInput.length > 0 ||
                     reviseSourceUrlInput.length > 0 ||
+                    reviseDateEt.length > 0 ||
+                    reviseTimeEt.length > 0 ||
                     reviseSourceUtcInput.length > 0 ||
                     reviseNoteInput.length > 0) &&
                     reviseValidation &&
@@ -2339,8 +3003,10 @@ export function AdminReleaseManagementView() {
                         {reviseValidation.release.unitLabel}
                       </p>
                       <p className="font-mono text-neutral-700 dark:text-neutral-300">
-                        Published UTC: {reviseValidation.parsedUtc.utcIso} (
-                        {reviseValidation.parsedUtc.easternLabel})
+                        Published UTC: {reviseValidation.parsedUtc.utcIso}
+                      </p>
+                      <p className="font-mono text-neutral-700 dark:text-neutral-300">
+                        Eastern Time: {reviseValidation.parsedUtc.easternLabel}
                       </p>
                       <p className="text-neutral-700 dark:text-neutral-300">
                         Note: {reviseValidation.build.revisionPayload.revisionNote}
@@ -2351,9 +3017,16 @@ export function AdminReleaseManagementView() {
                   {!revisePreviewLocked ? (
                     <button
                       type="button"
-                      disabled={isSubmitting || !reviseValidation?.ok}
+                      disabled={
+                        isSubmitting ||
+                        !reviseValidation?.ok ||
+                        reviseBlockedByWarningAck
+                      }
                       onClick={() => {
-                        if (reviseValidation?.ok) {
+                        if (
+                          reviseValidation?.ok &&
+                          !reviseBlockedByWarningAck
+                        ) {
                           setRevisePreviewLocked(true);
                           setWriteFeedback({ kind: 'idle' });
                         }
@@ -2370,13 +3043,35 @@ export function AdminReleaseManagementView() {
                           Confirm Immutable Revision ({reviseValidation?.ok ? reviseValidation.build.revisionId : ''})
                         </span>
                       </div>
+                      {reviseValidation?.ok && (
+                        <p className="font-mono text-[11px] text-neutral-200">
+                          {reviseValidation.parsedUtc.utcIso} ·{' '}
+                          {reviseValidation.parsedUtc.easternLabel}
+                        </p>
+                      )}
+                      {reviseTimestampResolution.ok &&
+                        revisePlausibility?.hasWarnings && (
+                          <PublicationPlausibilityPanel
+                            assessment={revisePlausibility}
+                            utcIso={reviseTimestampResolution.utcIso}
+                            easternLabel={reviseTimestampResolution.easternLabel}
+                            checkboxId="revise-plausibility-ack-confirm"
+                            isAcknowledged={reviseWarningsAcknowledged}
+                            isDisabled={isSubmitting}
+                            variant="confirm"
+                          />
+                        )}
                       <p className="text-[11px] leading-relaxed text-neutral-300">
                         Historical revision documents are append-only and never overwritten or deleted.
                       </p>
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <button
                           type="button"
-                          disabled={isSubmitting}
+                          disabled={
+                            isSubmitting ||
+                            !reviseValidation?.ok ||
+                            reviseBlockedByWarningAck
+                          }
                           aria-busy={isSubmitting}
                           onClick={() => void handleConfirmRecordRevision()}
                           className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-neutral-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
@@ -2414,7 +3109,7 @@ export function AdminReleaseManagementView() {
                   Economic Releases Ledger
                 </h3>
                 <p className="mt-0.5 text-xs text-neutral-600 dark:text-neutral-300">
-                  Read-only snapshot from Firestore `/economic_releases`.
+                  Read-only ledger of persisted official economic releases.
                 </p>
               </div>
 
@@ -2534,7 +3229,7 @@ export function AdminReleaseManagementView() {
                           {classified.revisedFromValue !== null && (
                             <dd className="mt-0.5 font-mono text-[11px] text-neutral-500 tabular-nums dark:text-neutral-400">
                               Revised from:{' '}
-                              {String(classified.revisedFromValue)}{' '}
+                              {String(normalizeNumericZero(classified.revisedFromValue))}{' '}
                               {release.unitLabel}
                             </dd>
                           )}
@@ -2559,7 +3254,7 @@ export function AdminReleaseManagementView() {
                           <dd className="mt-0.5 font-mono text-neutral-900 tabular-nums dark:text-neutral-100">
                             {publishedDisplay.utcIso}
                           </dd>
-                          {publishedDisplay.utcIso !== 'Unpublished (null)' && (
+                          {publishedDisplay.utcIso !== 'Unpublished' && (
                             <dd className="font-mono text-[11px] text-neutral-500 tabular-nums dark:text-neutral-400">
                               {publishedDisplay.easternLabel}
                             </dd>
@@ -2583,7 +3278,7 @@ export function AdminReleaseManagementView() {
                               </a>
                             ) : (
                               <span className="text-neutral-500 dark:text-neutral-400">
-                                None (null)
+                                None
                               </span>
                             )}
                           </dd>
@@ -2668,7 +3363,7 @@ export function AdminReleaseManagementView() {
 
             {!inspectedReleaseId && (
               <p className="mt-3 text-xs text-neutral-600 dark:text-neutral-400">
-                Select &ldquo;Inspect Revisions&rdquo; or open a release in Record Official Revision to audit `/revisions/rev-&#123;n&#125;` entries.
+                Select &ldquo;Inspect Revisions&rdquo; or open a release in Record Official Revision to audit immutable revision entries.
               </p>
             )}
 
@@ -2689,7 +3384,7 @@ export function AdminReleaseManagementView() {
 
             {inspectedReleaseId && revisionsState.status === 'empty' && (
               <p className="mt-3 text-xs text-neutral-600 dark:text-neutral-400">
-                No revisions recorded yet for {inspectedReleaseId} (revisionNumber: 0).
+                No revisions recorded yet for {inspectedReleaseId} (revision #0).
               </p>
             )}
 
@@ -2702,6 +3397,9 @@ export function AdminReleaseManagementView() {
                   const revSafeUrl = isSafeHttpsUrl(rev.sourceUrl)
                     ? rev.sourceUrl
                     : null;
+                  const inspectedUnit =
+                    allReleases.find((r) => r.id === inspectedReleaseId)
+                      ?.unitLabel ?? '';
                   return (
                     <div
                       key={rev.id}
@@ -2713,9 +3411,10 @@ export function AdminReleaseManagementView() {
                         </span>
                         <span className="font-mono text-neutral-950 tabular-nums dark:text-white">
                           {rev.previousValue === null
-                            ? 'null'
-                            : String(rev.previousValue)}{' '}
-                          &rarr; {String(rev.newValue)}
+                            ? 'None'
+                            : `${String(normalizeNumericZero(rev.previousValue))}${inspectedUnit ? ` ${inspectedUnit}` : ''}`}{' '}
+                          &rarr; {String(normalizeNumericZero(rev.newValue))}
+                          {inspectedUnit ? ` ${inspectedUnit}` : ''}
                         </span>
                       </div>
                       <p className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
@@ -2746,6 +3445,8 @@ export function AdminReleaseManagementView() {
         </section>
       </div>
       )}
+
+      <AdminIndicatorSeedDryRunCard />
     </div>
   );
 }

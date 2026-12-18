@@ -146,6 +146,11 @@ const INDICATOR_BY_ID = new Map<string, UsdIndicatorDefinition>(
   USD_INDICATOR_REGISTRY.map((entry) => [entry.id, entry]),
 );
 
+function formatIndicatorDisplayLabel(indicatorId: string): string {
+  const def = INDICATOR_BY_ID.get(indicatorId);
+  return def ? `${def.code} — ${def.name}` : indicatorId;
+}
+
 const STRICT_NUMBER_PATTERN = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 
 const ECONOMIC_BIAS_LABELS: Record<ForecastEconomicBias, string> = {
@@ -1129,8 +1134,8 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
       resetCreateForm();
       setFeedback({
         kind: 'success',
-        title: `Forecast draft saved (${res.document.indicatorId} · ${res.document.referencePeriod})`,
-        detail: `Confirmed on server (${res.docPath}) with lockState "draft".`,
+        title: `Forecast draft saved (${formatIndicatorDisplayLabel(res.document.indicatorId)} · ${res.document.referencePeriod})`,
+        detail: 'Saved and verified on server as an editable draft.',
       });
       await loadWorkspaceData({
         preserveForecastsOnError: true,
@@ -1235,8 +1240,8 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
       resetCreateForm();
       setFeedback({
         kind: 'success',
-        title: `Pre-release forecast locked (${res.document.indicatorId} · ${res.document.referencePeriod})`,
-        detail: `Permanently locked on server (${res.docPath}) linked to ${res.document.releaseId}.`,
+        title: `Pre-release forecast locked (${formatIndicatorDisplayLabel(res.document.indicatorId)} · ${res.document.referencePeriod})`,
+        detail: 'Permanently locked on server against its scheduled release.',
       });
       await loadWorkspaceData({
         preserveForecastsOnError: true,
@@ -1414,8 +1419,8 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
       setEditSubmitted(false);
       setFeedback({
         kind: 'success',
-        title: `Draft updated (${res.document.indicatorId} · ${res.document.referencePeriod})`,
-        detail: `Server readback verified updated prediction fields for ${res.forecastId}.`,
+        title: `Draft updated (${formatIndicatorDisplayLabel(res.document.indicatorId)} · ${res.document.referencePeriod})`,
+        detail: 'Verified updated prediction fields on server.',
       });
       await loadWorkspaceData({
         preserveForecastsOnError: true,
@@ -1618,8 +1623,8 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
       upsertVerifiedDocument(res.document);
       setFeedback({
         kind: 'success',
-        title: `Forecast permanently locked (${res.document.indicatorId} · ${res.document.referencePeriod})`,
-        detail: `Locked with server timestamp against release ${res.document.releaseId}. Editing and deletion are now permanently disabled.`,
+        title: `Forecast permanently locked (${formatIndicatorDisplayLabel(res.document.indicatorId)} · ${res.document.referencePeriod})`,
+        detail: 'Locked with server timestamp against its linked release. Editing and deletion are now permanently disabled.',
       });
       await loadWorkspaceData({
         preserveForecastsOnError: true,
@@ -1702,8 +1707,8 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
       removeDeletedDocument(forecast.id);
       setFeedback({
         kind: 'success',
-        title: `Draft deleted (${forecast.indicatorId} · ${forecast.referencePeriod})`,
-        detail: `Confirmed removal of ${res.forecastId} on Firestore.`,
+        title: `Draft deleted (${formatIndicatorDisplayLabel(forecast.indicatorId)} · ${forecast.referencePeriod})`,
+        detail: 'Confirmed draft removal on server.',
       });
       await loadWorkspaceData({
         preserveForecastsOnError: true,
@@ -2003,7 +2008,7 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
                     ? 'Checking your Firebase authentication session...'
                     : !isAuthenticated
                       ? 'Sign in with Google to create, edit, and lock owner-isolated USD pre-release forecasts before official economic release deadlines.'
-                      : 'Email verification is required in your active Firebase ID token before accessing or locking /pre_release_forecasts.'}
+                      : 'Email verification is required in your active Firebase ID token before accessing or locking pre-release forecasts.'}
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -2061,13 +2066,13 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
         <div className="flex flex-col justify-between gap-4 border-b border-neutral-200 pb-5 sm:flex-row sm:items-center dark:border-neutral-800">
           <div className="min-w-0">
             <p className="font-mono text-xs font-semibold tracking-wider text-amber-700 uppercase dark:text-amber-400">
-              OPHICIALFX FUNDAMENTAL LAB · /PRE_RELEASE_FORECASTS
+              OPHICIALFX FUNDAMENTAL LAB · PRE-RELEASE FORECASTS
             </p>
             <h2 className="mt-1 font-display text-xl font-bold text-neutral-950 sm:text-2xl dark:text-white">
               Pre-Release Forecast Workspace
             </h2>
             <p className="mt-1 text-sm text-neutral-600 dark:text-neutral-300">
-              Draft USD macro predictions, preserve numeric zero cleanly, link scheduled releases, and lock forecasts before publication cutoffs.
+              Draft USD macro predictions, link scheduled releases, and lock forecasts before publication cutoffs.
             </p>
           </div>
 
@@ -2164,8 +2169,8 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
                 label: 'Evaluations & Accuracy',
                 countLabel:
                   personalEvaluationsState.status === 'ready'
-                    ? `${personalEvaluationsState.data.length} personal evals`
-                    : '0 personal evals',
+                    ? `${personalEvaluationsState.data.length} personal evaluations`
+                    : '0 personal evaluations',
               },
             ] as const
           ).map((tab) => {
@@ -3342,7 +3347,7 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
                                 Permanent Pre-Release Lock Warning
                               </p>
                               <p className="break-words text-[11px] leading-relaxed text-neutral-300">
-                                Locking {forecast.id} against {forecast.releaseId} is permanent and irreversible. Once locked, prediction fields and release links cannot be edited or deleted.
+                                Locking {formatIndicatorDisplayLabel(forecast.indicatorId)} ({forecast.referencePeriod}) against its scheduled release is permanent and irreversible. Once locked, prediction fields and release links cannot be edited or deleted.
                               </p>
                               {!isDraftLockWindowOpen && (
                                 <p
@@ -3650,7 +3655,7 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
                               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3 text-xs dark:border-neutral-800/80">
                                 <div className="min-w-0 space-y-0.5 text-[11px] text-neutral-600 dark:text-neutral-400">
                                   <p>
-                                    Personal Evals:{' '}
+                                    Personal Evaluations:{' '}
                                     <span className="font-mono font-semibold text-neutral-900 dark:text-neutral-100">
                                       {personalForForecast.length}
                                     </span>{' '}
@@ -3659,10 +3664,13 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
                                       {verifiedForForecast.length}
                                     </span>
                                   </p>
-                                  {isReleased && !hasCurrentRevPersonal && (
+                                  {isReleased &&
+                                    matchingRelease.actualValue !== null &&
+                                    !hasCurrentRevPersonal && (
                                     <p className="font-mono text-amber-700 dark:text-amber-400">
-                                      Release rev{matchingRelease.revisionNumber}{' '}
-                                      published ({String(matchingRelease.actualValue)}) — ready for evaluation
+                                      Release rev #{matchingRelease.revisionNumber}{' '}
+                                      published ({String(normalizeNumericZero(matchingRelease.actualValue))}{' '}
+                                      {matchingRelease.unitLabel}) — ready for evaluation
                                     </p>
                                   )}
                                 </div>

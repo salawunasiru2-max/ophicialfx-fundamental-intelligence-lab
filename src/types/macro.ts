@@ -26,6 +26,14 @@ export type WorkspaceSectionId =
   | 'architecture'
   | 'admin-releases';
 
+export type UsdIndicatorFeedStatus =
+  | 'Automated Prefill (BLS Public API v1)'
+  | 'Automated Prefill (Public BEA Snapshot)'
+  | 'Manual Release Entry (Post-Effective NY Fed EFFR)'
+  | 'Manual Entry (Requires Off-Browser FRED/Federal API)'
+  | 'Manual Entry (No Free Public API)'
+  | 'Manual Entry Only (Unsupported Public API)';
+
 export interface UsdIndicatorDefinition {
   id: string;
   code: string;
@@ -39,13 +47,18 @@ export interface UsdIndicatorDefinition {
   releaseContext?: string;
   summary: string;
   /**
-   * Stage 1 keeps release readings explicitly null/unpopulated.
-   * Real values will be hydrated by Stage 2 server-side data pipelines.
+   * Client-side indicator feed status reflecting active browser connector vs.
+   * manual entry support (excluded from Firestore /indicators documents).
    */
-  feedStatus: 'Awaiting Stage 2 Data Feed';
+  feedStatus: UsdIndicatorFeedStatus;
 }
 
-export type StageState = 'Active Foundation' | 'Deferred' | 'Planned';
+export type StageState =
+  | 'Completed'
+  | 'Active'
+  | 'Active Foundation'
+  | 'Deferred'
+  | 'Planned';
 
 export interface StageMilestone {
   stageNumber: string;

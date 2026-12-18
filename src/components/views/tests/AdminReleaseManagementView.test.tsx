@@ -192,7 +192,7 @@ function makeSampleReleases(): EconomicReleaseDoc[] {
       revisedFromValue: null,
       revisionNumber: 0,
       latestRevisionId: null,
-      unitLabel: 'Index / % Change (MoM, YoY)',
+      unitLabel: 'Derived MoM % Change (SA)',
       releaseStatus: 'scheduled',
       sourceUrl: null,
       createdAt: makeTimestamp('2026-10-01T12:00:00Z'),
@@ -228,7 +228,7 @@ function makeSampleReleases(): EconomicReleaseDoc[] {
       revisedFromValue: 0.1,
       revisionNumber: 1,
       latestRevisionId: 'rev-1',
-      unitLabel: 'Index / % Change (MoM, YoY)',
+      unitLabel: 'Derived MoM % Change (SA)',
       releaseStatus: 'revised',
       sourceUrl: 'https://www.bls.gov/news.release/ppi.nr0.htm',
       createdAt: makeTimestamp('2026-09-20T12:00:00Z'),
@@ -428,7 +428,7 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
       name: /Release usd-ppi-core__2026-09/i,
     });
     expect(
-      within(ppiCard).getByText(/0 Index \/ % Change \(MoM, YoY\)/),
+      within(ppiCard).getByText(/0 Derived MoM % Change \(SA\)/),
     ).toBeInTheDocument();
     expect(within(ppiCard).getByText('Revised')).toBeInTheDocument();
     expect(within(ppiCard).getByText('Rev #1')).toBeInTheDocument();
@@ -437,7 +437,7 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
       name: /Release usd-cpi-headline__2026-10/i,
     });
     expect(
-      within(cpiCard).getByText(/Missing \/ N\/A \(null\)/),
+      within(cpiCard).getByText(/Missing \/ N\/A/),
     ).toBeInTheDocument();
     expect(within(cpiCard).getByText(/2026-11-12 08:30 EST \(-05:00\)/)).toBeInTheDocument();
     expect(within(cpiCard).getByText('2026-11-12T13:30:00.000Z')).toBeInTheDocument();
@@ -570,19 +570,25 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
 
     const valueInput = screen.getByLabelText(/Official Actual Value/i);
     const urlInput = screen.getByLabelText(/Official Source URL/i);
-    const utcInput = screen.getByLabelText(
-      /Official Source Publication Timestamp \(UTC\)/i,
-    );
 
-    // Non-HTTPS URL & missing timestamp rejected cleanly before write
+    // Non-HTTPS URL & missing timestamp rejected cleanly before write in default ET mode
     await user.type(valueInput, '0');
     await user.type(urlInput, 'http://www.bls.gov/cpi');
     expect(
-      screen.getByText(/Official source publication timestamp \(UTC\) is required/i),
+      screen.getByText(/Official source publication date and time \(America\/New_York\) are required/i),
     ).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /Review Official Publication/i }),
     ).toBeDisabled();
+
+    // Switch to UTC / ISO-8601 mode and verify missing UTC timestamp error
+    await user.click(screen.getByRole('button', { name: /UTC \/ ISO-8601/i }));
+    const utcInput = screen.getByLabelText(
+      /Official Source Publication Timestamp \(UTC\)/i,
+    );
+    expect(
+      screen.getByText(/Official source publication timestamp \(UTC\) is required/i),
+    ).toBeInTheDocument();
 
     await user.type(utcInput, '2026-11-12T13:30:00Z');
     expect(
@@ -599,7 +605,15 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
     expect(
       screen.getByText(/PUBLICATION PREVIEW · usd-cpi-headline__2026-10/i),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Actual Value: 0 Index/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Actual Value: 0 Derived MoM % Change \(SA\)/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Published UTC: 2026-11-12T13:30:00\.000Z/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Eastern Time: 2026-11-12 08:30 EST \(-05:00\)/i),
+    ).toBeInTheDocument();
 
     await user.click(
       screen.getByRole('button', { name: /Review Official Publication/i }),
@@ -701,6 +715,7 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
       screen.getByLabelText(/Revision Source URL/i),
       'https://www.bls.gov/news.release/empsit.nr0.htm',
     );
+    await user.click(screen.getByRole('button', { name: /UTC \/ ISO-8601/i }));
     await user.type(
       screen.getByLabelText(/Revision Publication Timestamp \(UTC\)/i),
       '2026-11-06T13:30:00Z',
@@ -832,6 +847,7 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
       screen.getByLabelText(/Revision Source URL/i),
       'https://www.bls.gov/news.release/empsit.nr0.htm',
     );
+    await user.click(screen.getByRole('button', { name: /UTC \/ ISO-8601/i }));
     await user.type(
       screen.getByLabelText(/Revision Publication Timestamp \(UTC\)/i),
       '2026-11-06T13:30:00Z',
@@ -1000,7 +1016,7 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
     });
     await user.click(
       within(existingSnapCard).getByRole('button', {
-        name: /Backfill Null Slots/i,
+        name: /Backfill Awaiting Slots/i,
       }),
     );
 
@@ -1012,7 +1028,7 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
     ).toBeInTheDocument();
 
     const backfill30m = within(existingSnapCard).getByLabelText(
-      /\+30m Horizon \(Currently null\)/i,
+      /\+30m Horizon \(Awaiting\)/i,
     );
     await user.type(backfill30m, '104.1');
 
@@ -1105,7 +1121,7 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
 
     // Range-only downgrade preview appears cleanly
     expect(
-      screen.getByText(/Range-only forecast \(forecastValue === null\)/i),
+      screen.getByText(/Range-only forecast \(no point forecast value\)/i),
     ).toBeInTheDocument();
     expect(screen.getByText(/0%/)).toBeInTheDocument();
 
@@ -1527,6 +1543,11 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
       within(prefillRegion).getByText(/FOMC Target Bounds: 4\.5% – 4\.75%/i),
     ).toBeInTheDocument();
     expect(screen.getByLabelText(/Official Actual Value/i)).toHaveValue('');
+    expect(screen.getByLabelText(/Publication Date \(ET\)/i)).toHaveValue('');
+    expect(
+      screen.getByLabelText(/Publication Time \(America\/New_York\)/i),
+    ).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: /UTC \/ ISO-8601/i }));
     expect(
       screen.getByLabelText(/Official Source Publication Timestamp \(UTC\)/i),
     ).toHaveValue('');
@@ -1687,7 +1708,16 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
     expect(screen.getByLabelText(/Official Source URL/i)).toHaveValue(
       'https://www.bls.gov/news.release/empsit.nr0.htm',
     );
-    // CRITICAL: retrievedAt must never be populated into Official Source Publication Timestamp
+    // CRITICAL: retrievedAt must never be populated into Official Source Publication Timestamp (ET or UTC)
+    expect(screen.getByLabelText(/Publication Date \(ET\)/i)).toHaveValue('');
+    expect(
+      screen.getByLabelText(/Publication Time \(America\/New_York\)/i),
+    ).toHaveValue('');
+    expect(
+      screen.getByRole('button', { name: /Review Official Publication/i }),
+    ).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /UTC \/ ISO-8601/i }));
     const utcInput = screen.getByLabelText(
       /Official Source Publication Timestamp \(UTC\)/i,
     );
@@ -1970,6 +2000,11 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
 
     const valueInput = screen.getByLabelText(/Official Actual Value/i);
     expect(valueInput).toHaveValue('0.2');
+    expect(screen.getByLabelText(/Publication Date \(ET\)/i)).toHaveValue('');
+    expect(
+      screen.getByLabelText(/Publication Time \(America\/New_York\)/i),
+    ).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: /UTC \/ ISO-8601/i }));
     expect(
       screen.getByLabelText(/Official Source Publication Timestamp \(UTC\)/i),
     ).toHaveValue('');
@@ -2145,5 +2180,622 @@ describe('AdminReleaseManagementView (Stage C3)', () => {
     expect(
       within(reloadedPrefillRegion).getByText('Cached Response'),
     ).toBeInTheDocument();
+  });
+
+  it('16. Publish ET mode converts 08:30 EDT to 12:30 UTC and 08:30 EST to 13:30 UTC with dual preview and exact payload ms', async () => {
+    const user = userEvent.setup();
+    const releases: EconomicReleaseDoc[] = [
+      {
+        id: 'usd-cpi-headline__2026-06',
+        indicatorId: 'usd-cpi-headline',
+        indicatorCode: 'CPI-HEADLINE',
+        referencePeriod: '2026-06',
+        scheduledReleaseUtc: makeTimestamp('2026-07-15T12:30:00Z'),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'Derived MoM % Change (SA)',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: makeTimestamp('2026-06-01T12:00:00Z'),
+        updatedAt: makeTimestamp('2026-06-01T12:00:00Z'),
+      },
+      ...makeSampleReleases(),
+    ];
+
+    hoisted.mockFetchEconomicReleasesReadOnly.mockResolvedValue({
+      status: 'ready',
+      data: releases,
+      source: 'firestore',
+      fetchedAtIso: '2026-11-15T12:00:00.000Z',
+    });
+
+    hoisted.mockPublishInitialRelease.mockResolvedValue({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      releaseId: 'usd-cpi-headline__2026-06',
+      docPath: 'economic_releases/usd-cpi-headline__2026-06',
+      authorizedByUid: 'admin-uid-1',
+      document: releases[0],
+    });
+
+    render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', {
+      name: /Release usd-cpi-headline__2026-06/i,
+    });
+
+    await user.click(
+      screen.getByRole('tab', { name: /Publish Official Actual/i }),
+    );
+
+    // 1) Summer EDT release: 2026-07-15 08:30 EDT => 2026-07-15T12:30:00.000Z
+    await user.type(screen.getByLabelText(/Official Actual Value/i), '0.3');
+    await user.type(
+      screen.getByLabelText(/Official Source URL/i),
+      'https://www.bls.gov/news.release/cpi.nr0.htm',
+    );
+    await user.type(screen.getByLabelText(/Publication Date \(ET\)/i), '2026-07-15');
+    await user.type(
+      screen.getByLabelText(/Publication Time \(America\/New_York\)/i),
+      '08:30',
+    );
+
+    expect(
+      screen.getByText(/Published UTC: 2026-07-15T12:30:00\.000Z/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Eastern Time: 2026-07-15 08:30 EDT \(-04:00\)/i),
+    ).toBeInTheDocument();
+
+    // 2) Switch date to Winter EST: 2026-11-12 08:30 EST => 2026-11-12T13:30:00.000Z
+    const dateInput = screen.getByLabelText(/Publication Date \(ET\)/i);
+    await user.clear(dateInput);
+    await user.type(dateInput, '2026-11-12');
+
+    expect(
+      screen.getByText(/Published UTC: 2026-11-12T13:30:00\.000Z/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Eastern Time: 2026-11-12 08:30 EST \(-05:00\)/i),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: /Review Official Publication/i }),
+    );
+    expect(
+      screen.getByText(
+        /2026-11-12T13:30:00\.000Z · 2026-11-12 08:30 EST \(-05:00\)/i,
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Publish Official Actual/i }),
+    );
+
+    expect(hoisted.mockPublishInitialRelease).toHaveBeenCalledWith({
+      indicatorId: 'usd-cpi-headline',
+      referencePeriod: '2026-06',
+      actualValue: 0.3,
+      sourcePublishedUtcMs: Date.UTC(2026, 10, 12, 13, 30, 0),
+      sourceUrl: 'https://www.bls.gov/news.release/cpi.nr0.htm',
+      confirmWrite: true,
+    });
+  });
+
+  it('17. Publish and Revise ET modes enforce spring-forward rejection and fall-back DST disambiguation policies', async () => {
+    const user = userEvent.setup();
+    hoisted.mockRecordOfficialRevision.mockResolvedValue({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      releaseId: 'usd-nfp__2026-09',
+      revisionId: 'rev-1',
+      parentDocPath: 'economic_releases/usd-nfp__2026-09',
+      revisionDocPath: 'economic_releases/usd-nfp__2026-09/revisions/rev-1',
+      authorizedByUid: 'admin-uid-1',
+      parentDocument: makeSampleReleases()[1],
+      revisionDocument: makeSampleRevisions()[0],
+    });
+
+    render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', {
+      name: /Release usd-cpi-headline__2026-10/i,
+    });
+
+    // Publish mode: spring-forward gap 2026-03-08 02:30 must be rejected
+    await user.click(
+      screen.getByRole('tab', { name: /Publish Official Actual/i }),
+    );
+    await user.type(screen.getByLabelText(/Official Actual Value/i), '0.2');
+    await user.type(
+      screen.getByLabelText(/Official Source URL/i),
+      'https://www.bls.gov/news.release/cpi.nr0.htm',
+    );
+    await user.type(screen.getByLabelText(/Publication Date \(ET\)/i), '2026-03-08');
+    await user.type(
+      screen.getByLabelText(/Publication Time \(America\/New_York\)/i),
+      '02:30',
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/DST spring-forward gap/i);
+    expect(
+      screen.getByRole('button', { name: /Review Official Publication/i }),
+    ).toBeDisabled();
+
+    // Revise mode: fall-back ambiguity 2026-11-01 01:30 rejects by default, then resolves via prefer_edt / prefer_est
+    await user.click(
+      screen.getByRole('tab', { name: /Record Official Revision/i }),
+    );
+    await user.type(screen.getByLabelText(/Revised Official Value/i), '215');
+    await user.type(
+      screen.getByLabelText(/Revision Source URL/i),
+      'https://www.bls.gov/news.release/empsit.nr0.htm',
+    );
+    await user.type(
+      screen.getByLabelText(/Revision Publication Date \(ET\)/i),
+      '2026-11-01',
+    );
+    await user.type(
+      screen.getByLabelText(/Revision Publication Time \(America\/New_York\)/i),
+      '01:30',
+    );
+    await user.type(
+      screen.getByLabelText(/Official Revision Note/i),
+      'DST fall-back check.',
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/ambiguous in America\/New_York/i);
+    expect(
+      screen.getByRole('button', { name: /Review Official Revision/i }),
+    ).toBeDisabled();
+
+    await user.selectOptions(
+      screen.getByLabelText(/Revision DST Fall-Back Ambiguity Handling/i),
+      'prefer_edt',
+    );
+    expect(
+      screen.getByText(/Published UTC: 2026-11-01T05:30:00\.000Z/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Eastern Time: 2026-11-01 01:30 EDT \(-04:00\)/i),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(
+      screen.getByLabelText(/Revision DST Fall-Back Ambiguity Handling/i),
+      'prefer_est',
+    );
+    expect(
+      screen.getByText(/Published UTC: 2026-11-01T06:30:00\.000Z/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Eastern Time: 2026-11-01 01:30 EST \(-05:00\)/i),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: /Review Official Revision/i }),
+    );
+    await user.click(
+      screen.getByRole('button', {
+        name: /Confirm & Record Official Revision/i,
+      }),
+    );
+
+    expect(hoisted.mockRecordOfficialRevision).toHaveBeenCalledWith({
+      indicatorId: 'usd-nfp',
+      referencePeriod: '2026-09',
+      newValue: 215,
+      sourcePublishedUtcMs: Date.UTC(2026, 10, 1, 6, 30, 0),
+      sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+      revisionNote: 'DST fall-back check.',
+      expectedCurrentRevisionNumber: 0,
+      expectedNextRevisionNumber: 1,
+      confirmWrite: true,
+    });
+  });
+
+  it('18. UTC / ISO-8601 mode rejects bare timestamps without timezone suffixes and accepts fractional .000Z and offsets', async () => {
+    const user = userEvent.setup();
+    hoisted.mockPublishInitialRelease.mockResolvedValue({
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      releaseId: 'usd-cpi-headline__2026-10',
+      docPath: 'economic_releases/usd-cpi-headline__2026-10',
+      authorizedByUid: 'admin-uid-1',
+      document: makeSampleReleases()[0],
+    });
+
+    render(<AdminReleaseManagementView />);
+    await screen.findByRole('article', {
+      name: /Release usd-cpi-headline__2026-10/i,
+    });
+
+    await user.click(
+      screen.getByRole('tab', { name: /Publish Official Actual/i }),
+    );
+    await user.type(screen.getByLabelText(/Official Actual Value/i), '0.4');
+    await user.type(
+      screen.getByLabelText(/Official Source URL/i),
+      'https://www.bls.gov/news.release/cpi.nr0.htm',
+    );
+    await user.click(screen.getByRole('button', { name: /UTC \/ ISO-8601/i }));
+
+    const utcInput = screen.getByLabelText(
+      /Official Source Publication Timestamp \(UTC\)/i,
+    );
+
+    // Bare ET wall-clock string without suffix must NEVER silently parse as UTC
+    await user.type(utcInput, '2026-11-12 08:30');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /Timestamp must include an explicit timezone suffix/i,
+    );
+    expect(
+      screen.getByRole('button', { name: /Review Official Publication/i }),
+    ).toBeDisabled();
+
+    // Invalid calendar date rejected
+    await user.clear(utcInput);
+    await user.type(utcInput, '2026-02-29T12:00:00Z');
+    expect(screen.getByRole('alert')).toHaveTextContent(/invalid for 2026-02/i);
+
+    // Out-of-range offset rejected
+    await user.clear(utcInput);
+    await user.type(utcInput, '2026-11-12T08:30:00+15:00');
+    expect(screen.getByRole('alert')).toHaveTextContent(/out of range/i);
+
+    // Fractional .000Z accepted and accurately converted
+    await user.clear(utcInput);
+    await user.type(utcInput, '2026-11-12T13:30:00.000Z');
+    expect(
+      screen.getByText(/Published UTC: 2026-11-12T13:30:00\.000Z/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Eastern Time: 2026-11-12 08:30 EST \(-05:00\)/i),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: /Review Official Publication/i }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm & Publish Official Actual/i }),
+    );
+
+    expect(hoisted.mockPublishInitialRelease).toHaveBeenCalledWith({
+      indicatorId: 'usd-cpi-headline',
+      referencePeriod: '2026-10',
+      actualValue: 0.4,
+      sourcePublishedUtcMs: Date.UTC(2026, 10, 12, 13, 30, 0, 0),
+      sourceUrl: 'https://www.bls.gov/news.release/cpi.nr0.htm',
+      confirmWrite: true,
+    });
+  });
+
+  it('19. Publish high-severity warnings block review/commit until acknowledged and reset acknowledgment when timestamp or warning set changes', async () => {
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.UTC(2026, 10, 12, 14, 0, 0));
+    try {
+      const user = userEvent.setup();
+      hoisted.mockPublishInitialRelease.mockResolvedValue({
+        ok: true,
+        committed: true,
+        verifiedByServerRead: true,
+        releaseId: 'usd-cpi-headline__2026-10',
+        docPath: 'economic_releases/usd-cpi-headline__2026-10',
+        authorizedByUid: 'admin-uid-1',
+        document: makeSampleReleases()[0],
+      });
+
+      render(<AdminReleaseManagementView />);
+      await screen.findByRole('article', {
+        name: /Release usd-cpi-headline__2026-10/i,
+      });
+
+      await user.click(
+        screen.getByRole('tab', { name: /Publish Official Actual/i }),
+      );
+      await user.type(screen.getByLabelText(/Official Actual Value/i), '0.4');
+      await user.type(
+        screen.getByLabelText(/Official Source URL/i),
+        'https://www.bls.gov/news.release/cpi.nr0.htm',
+      );
+      await user.click(screen.getByRole('button', { name: /UTC \/ ISO-8601/i }));
+
+      const utcInput = screen.getByLabelText(
+        /Official Source Publication Timestamp \(UTC\)/i,
+      );
+
+      // 5h early vs 2026-11-12T13:30:00Z => ET-as-UTC suspected + before schedule
+      await user.type(utcInput, '2026-11-12T08:30:00Z');
+
+      const draftWarningRegion = screen.getByRole('region', {
+        name: /Publication timestamp plausibility warnings/i,
+      });
+      expect(draftWarningRegion).toHaveTextContent(
+        /ET_AS_UTC_OFFSET_SUSPECTED/i,
+      );
+      expect(draftWarningRegion).toHaveTextContent(/BEFORE_SCHEDULED_RELEASE/i);
+      expect(draftWarningRegion).toHaveTextContent(
+        /UTC: 2026-11-12T08:30:00\.000Z \| ET: 2026-11-12 03:30 EST \(-05:00\)/i,
+      );
+
+      // Review button must be blocked until acknowledged
+      const reviewButton = screen.getByRole('button', {
+        name: /Review Official Publication/i,
+      });
+      expect(reviewButton).toBeDisabled();
+
+      const ackCheckbox = screen.getByRole('checkbox', {
+        name: /I acknowledge the high-severity warning/i,
+      });
+      expect(ackCheckbox).not.toBeChecked();
+
+      await user.click(ackCheckbox);
+      expect(ackCheckbox).toBeChecked();
+      expect(reviewButton).toBeEnabled();
+
+      // Lock preview & verify warning summary is shown inside commit panel
+      await user.click(reviewButton);
+      const confirmWarningRegion = screen.getByRole('region', {
+        name: /Commit timestamp plausibility confirmation summary/i,
+      });
+      expect(confirmWarningRegion).toHaveTextContent(
+        /High-Severity Timestamp Warning Active/i,
+      );
+      expect(confirmWarningRegion).toHaveTextContent(
+        /Acknowledged for 2026-11-12T08:30:00\.000Z/i,
+      );
+
+      // Changing the timestamp must reset acknowledgment and re-evaluate warnings
+      await user.clear(utcInput);
+      await user.type(utcInput, '2026-11-12T15:00:00Z'); // > 60s ahead of 14:00Z now
+
+      const updatedWarningRegion = screen.getByRole('region', {
+        name: /Publication timestamp plausibility warnings/i,
+      });
+      expect(updatedWarningRegion).toHaveTextContent(
+        /FUTURE_PUBLICATION_TIMESTAMP/i,
+      );
+      expect(updatedWarningRegion).not.toHaveTextContent(
+        /ET_AS_UTC_OFFSET_SUSPECTED/i,
+      );
+
+      const resetCheckbox = screen.getByRole('checkbox', {
+        name: /I acknowledge the high-severity warning/i,
+      });
+      expect(resetCheckbox).not.toBeChecked();
+      expect(
+        screen.getByRole('button', { name: /Review Official Publication/i }),
+      ).toBeDisabled();
+
+      await user.click(resetCheckbox);
+      await user.click(
+        screen.getByRole('button', { name: /Review Official Publication/i }),
+      );
+      await user.click(
+        screen.getByRole('button', { name: /Confirm & Publish Official Actual/i }),
+      );
+
+      // Entered timestamp is preserved without silent modification
+      expect(hoisted.mockPublishInitialRelease).toHaveBeenCalledWith({
+        indicatorId: 'usd-cpi-headline',
+        referencePeriod: '2026-10',
+        actualValue: 0.4,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 12, 15, 0, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/cpi.nr0.htm',
+        confirmWrite: true,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('20. Publish delayed >15m displays advisory warning before review and during commit without requiring high-severity acknowledgment', async () => {
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.UTC(2026, 10, 12, 15, 0, 0));
+    try {
+      const user = userEvent.setup();
+      hoisted.mockPublishInitialRelease.mockResolvedValue({
+        ok: true,
+        committed: true,
+        verifiedByServerRead: true,
+        releaseId: 'usd-cpi-headline__2026-10',
+        docPath: 'economic_releases/usd-cpi-headline__2026-10',
+        authorizedByUid: 'admin-uid-1',
+        document: makeSampleReleases()[0],
+      });
+
+      render(<AdminReleaseManagementView />);
+      await screen.findByRole('article', {
+        name: /Release usd-cpi-headline__2026-10/i,
+      });
+
+      await user.click(
+        screen.getByRole('tab', { name: /Publish Official Actual/i }),
+      );
+      await user.type(screen.getByLabelText(/Official Actual Value/i), '0.3');
+      await user.type(
+        screen.getByLabelText(/Official Source URL/i),
+        'https://www.bls.gov/news.release/cpi.nr0.htm',
+      );
+      await user.type(
+        screen.getByLabelText(/Publication Date \(ET\)/i),
+        '2026-11-12',
+      );
+      await user.type(
+        screen.getByLabelText(/Publication Time \(America\/New_York\)/i),
+        '08:55',
+      ); // +25m after 08:30 EST
+
+      const draftWarningRegion = screen.getByRole('region', {
+        name: /Publication timestamp plausibility warnings/i,
+      });
+      expect(draftWarningRegion).toHaveTextContent(
+        /DELAYED_INITIAL_PUBLICATION/i,
+      );
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+
+      const reviewButton = screen.getByRole('button', {
+        name: /Review Official Publication/i,
+      });
+      expect(reviewButton).toBeEnabled();
+      await user.click(reviewButton);
+
+      expect(
+        screen.getByRole('region', {
+          name: /Commit timestamp plausibility confirmation summary/i,
+        }),
+      ).toHaveTextContent(/Advisory Timestamp Notice/i);
+
+      await user.click(
+        screen.getByRole('button', { name: /Confirm & Publish Official Actual/i }),
+      );
+      expect(hoisted.mockPublishInitialRelease).toHaveBeenCalledWith({
+        indicatorId: 'usd-cpi-headline',
+        referencePeriod: '2026-10',
+        actualValue: 0.3,
+        sourcePublishedUtcMs: Date.UTC(2026, 10, 12, 13, 55, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/cpi.nr0.htm',
+        confirmWrite: true,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('21. Revise mode allows months-later revisions without warnings while blocking pre-schedule and future revisions until acknowledged', async () => {
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.UTC(2026, 11, 16, 15, 0, 0));
+    try {
+      const user = userEvent.setup();
+      hoisted.mockRecordOfficialRevision.mockResolvedValue({
+        ok: true,
+        committed: true,
+        verifiedByServerRead: true,
+        releaseId: 'usd-nfp__2026-09',
+        revisionId: 'rev-1',
+        parentDocPath: 'economic_releases/usd-nfp__2026-09',
+        revisionDocPath: 'economic_releases/usd-nfp__2026-09/revisions/rev-1',
+        authorizedByUid: 'admin-uid-1',
+        parentDocument: makeSampleReleases()[1],
+        revisionDocument: makeSampleRevisions()[0],
+      });
+
+      render(<AdminReleaseManagementView />);
+      await screen.findByRole('article', {
+        name: /Release usd-nfp__2026-09/i,
+      });
+
+      await user.click(
+        screen.getByRole('tab', { name: /Record Official Revision/i }),
+      );
+      await user.type(screen.getByLabelText(/Revised Official Value/i), '225');
+      await user.type(
+        screen.getByLabelText(/Revision Source URL/i),
+        'https://www.bls.gov/news.release/empsit.nr0.htm',
+      );
+      await user.type(
+        screen.getByLabelText(/Official Revision Note/i),
+        'Benchmark revision check.',
+      );
+
+      // 2 months after 2026-10-02 schedule => zero warnings for revisions
+      await user.type(
+        screen.getByLabelText(/Revision Publication Date \(ET\)/i),
+        '2026-12-04',
+      );
+      await user.type(
+        screen.getByLabelText(/Revision Publication Time \(America\/New_York\)/i),
+        '08:30',
+      );
+      expect(
+        screen.queryByRole('region', {
+          name: /Publication timestamp plausibility warnings/i,
+        }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /Review Official Revision/i }),
+      ).toBeEnabled();
+
+      // Switch to UTC mode and enter -4h pre-schedule timestamp (2026-10-02T08:30:00Z vs 12:30:00Z)
+      await user.click(screen.getByRole('button', { name: /UTC \/ ISO-8601/i }));
+      const reviseUtcInput = screen.getByLabelText(
+        /Revision Publication Timestamp \(UTC\)/i,
+      );
+      await user.type(reviseUtcInput, '2026-10-02T08:30:00Z');
+
+      const draftWarningRegion = screen.getByRole('region', {
+        name: /Publication timestamp plausibility warnings/i,
+      });
+      expect(draftWarningRegion).toHaveTextContent(
+        /ET_AS_UTC_OFFSET_SUSPECTED/i,
+      );
+      expect(draftWarningRegion).toHaveTextContent(/BEFORE_SCHEDULED_RELEASE/i);
+      expect(
+        screen.getByRole('button', { name: /Review Official Revision/i }),
+      ).toBeDisabled();
+
+      const ackCheckbox = screen.getByRole('checkbox', {
+        name: /I acknowledge the high-severity warning/i,
+      });
+      await user.click(ackCheckbox);
+      expect(
+        screen.getByRole('button', { name: /Review Official Revision/i }),
+      ).toBeEnabled();
+
+      // Changing to a future revision timestamp must reset acknowledgment and require fresh ack
+      await user.clear(reviseUtcInput);
+      await user.type(reviseUtcInput, '2026-12-16T16:00:00Z');
+
+      const futureWarningRegion = screen.getByRole('region', {
+        name: /Publication timestamp plausibility warnings/i,
+      });
+      expect(futureWarningRegion).toHaveTextContent(
+        /FUTURE_PUBLICATION_TIMESTAMP/i,
+      );
+      const resetCheckbox = screen.getByRole('checkbox', {
+        name: /I acknowledge the high-severity warning/i,
+      });
+      expect(resetCheckbox).not.toBeChecked();
+      expect(
+        screen.getByRole('button', { name: /Review Official Revision/i }),
+      ).toBeDisabled();
+
+      await user.click(resetCheckbox);
+      await user.click(
+        screen.getByRole('button', { name: /Review Official Revision/i }),
+      );
+      expect(
+        screen.getByRole('region', {
+          name: /Commit timestamp plausibility confirmation summary/i,
+        }),
+      ).toHaveTextContent(/Acknowledged for 2026-12-16T16:00:00\.000Z/i);
+
+      await user.click(
+        screen.getByRole('button', {
+          name: /Confirm & Record Official Revision/i,
+        }),
+      );
+
+      expect(hoisted.mockRecordOfficialRevision).toHaveBeenCalledWith({
+        indicatorId: 'usd-nfp',
+        referencePeriod: '2026-09',
+        newValue: 225,
+        sourcePublishedUtcMs: Date.UTC(2026, 11, 16, 16, 0, 0),
+        sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+        revisionNote: 'Benchmark revision check.',
+        expectedCurrentRevisionNumber: 0,
+        expectedNextRevisionNumber: 1,
+        confirmWrite: true,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

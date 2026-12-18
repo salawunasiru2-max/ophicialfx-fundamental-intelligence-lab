@@ -7,6 +7,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
 import type { Timestamp } from 'firebase/firestore';
 import { USD_INDICATOR_REGISTRY } from '../../data/usdIndicatorRegistry';
@@ -132,7 +133,7 @@ function parsePositiveOptionalPrice(
   if (!STRICT_NUMBER_PATTERN.test(trimmed)) {
     return {
       ok: false,
-      message: `${label} must be a valid finite number greater than 0 (or leave blank for null).`,
+      message: `${label} must be a valid finite number greater than 0 (or leave blank if unavailable).`,
     };
   }
   const parsed = Number(trimmed);
@@ -147,9 +148,13 @@ function parsePositiveOptionalPrice(
 
 function formatPriceValue(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return 'null (awaiting)';
+    return 'Awaiting';
   }
   return String(normalizeNumericZero(value));
+}
+
+function formatSnapshotTierLabel(status: string): string {
+  return status === 'admin_verified' ? 'Admin Verified' : 'Personal (Unverified)';
 }
 
 function toExistingSnapshotState(
@@ -217,6 +222,8 @@ export function StageESnapshotPanel({
   const [sourceUrlInput, setSourceUrlInput] = useState<string>('');
   const [createPrices, setCreatePrices] =
     useState<PriceSlotDrafts>(EMPTY_PRICE_DRAFTS);
+  const [acknowledgedFallbackReleaseId, setAcknowledgedFallbackReleaseId] =
+    useState<string | null>(null);
   const [createPreviewConfirmed, setCreatePreviewConfirmed] = useState(false);
 
   const [editingBackfillId, setEditingBackfillId] = useState<string | null>(
@@ -236,6 +243,7 @@ export function StageESnapshotPanel({
     setSourceNameInput('');
     setSourceUrlInput('');
     setCreatePrices(EMPTY_PRICE_DRAFTS);
+    setAcknowledgedFallbackReleaseId(null);
     setCreatePreviewConfirmed(false);
     setEditingBackfillId(null);
     setBackfillPrices(EMPTY_PRICE_DRAFTS);
@@ -266,6 +274,12 @@ export function StageESnapshotPanel({
       !sortedReleases.some((r) => r.id === selectedReleaseId)
     ) {
       setSelectedReleaseId(sortedReleases[0].id);
+      setAcknowledgedFallbackReleaseId(null);
+      setCreatePreviewConfirmed(false);
+    } else if (sortedReleases.length === 0 && selectedReleaseId !== '') {
+      setSelectedReleaseId('');
+      setAcknowledgedFallbackReleaseId(null);
+      setCreatePreviewConfirmed(false);
     }
   }, [sortedReleases, selectedReleaseId]);
 
@@ -273,6 +287,25 @@ export function StageESnapshotPanel({
     () => sortedReleases.find((r) => r.id === selectedReleaseId) ?? null,
     [sortedReleases, selectedReleaseId],
   );
+
+  const selectedSourcePublishedUtcMs = selectedRelease
+    ? timestampToMillis(selectedRelease.sourcePublishedUtc)
+    : null;
+  const selectedScheduledReleaseUtcMs = selectedRelease
+    ? timestampToMillis(selectedRelease.scheduledReleaseUtc)
+    : null;
+
+  const isUsingScheduledFallback = Boolean(
+    selectedRelease &&
+      selectedSourcePublishedUtcMs === null &&
+      selectedScheduledReleaseUtcMs !== null,
+  );
+  const isScheduledFallbackAcknowledged =
+    isUsingScheduledFallback &&
+    selectedRelease !== null &&
+    acknowledgedFallbackReleaseId === selectedRelease.id;
+  const blockedByScheduledFallbackAck =
+    isUsingScheduledFallback && !isScheduledFallbackAcknowledged;
 
   const createParsedValidation = useMemo(() => {
     if (!selectedRelease) {
@@ -283,8 +316,7 @@ export function StageESnapshotPanel({
     }
 
     const releaseTimestampUtcMs =
-      timestampToMillis(selectedRelease.sourcePublishedUtc) ??
-      timestampToMillis(selectedRelease.scheduledReleaseUtc);
+      selectedSourcePublishedUtcMs ?? selectedScheduledReleaseUtcMs;
 
     if (releaseTimestampUtcMs === null) {
       return {
@@ -332,11 +364,15 @@ export function StageESnapshotPanel({
     return {
       ok: true as const,
       releaseTimestampUtcMs,
+      usingScheduledFallback: isUsingScheduledFallback,
       parsedSlots,
       preview: built.data,
     };
   }, [
     selectedRelease,
+    selectedSourcePublishedUtcMs,
+    selectedScheduledReleaseUtcMs,
+    isUsingScheduledFallback,
     targetKind,
     isAdminMode,
     currentUid,
@@ -420,6 +456,12 @@ export function StageESnapshotPanel({
       setLocalError(createParsedValidation.message);
       return;
     }
+    if (blockedByScheduledFallbackAck) {
+      setLocalError(
+        'Explicitly acknowledge the scheduledReleaseUtc fallback warning before creating a snapshot while sourcePublishedUtc is unavailable.',
+      );
+      return;
+    }
     if (!createPreviewConfirmed) {
       setCreatePreviewConfirmed(true);
       return;
@@ -457,9 +499,10 @@ export function StageESnapshotPanel({
     }
 
     setLocalSuccess(
-      `Saved ${isAdminMode ? 'shared admin-verified' : 'personal unverified'} market snapshot ${result.snapshotId}.`,
+      `Saved ${isAdminMode ? 'Admin Verified shared' : 'Personal (Unverified)'} market snapshot ${result.snapshotId}.`,
     );
     setCreatePrices(EMPTY_PRICE_DRAFTS);
+    setAcknowledgedFallbackReleaseId(null);
     setCreatePreviewConfirmed(false);
   };
 
@@ -473,7 +516,7 @@ export function StageESnapshotPanel({
     if (!backfillPreviewResult || !backfillPreviewResult.ok) {
       setLocalError(
         backfillPreviewResult?.message ??
-          'Provide at least one positive price for an empty null slot.',
+          'Provide at least one positive price for an awaiting slot.',
       );
       return;
     }
@@ -511,7 +554,7 @@ export function StageESnapshotPanel({
     }
 
     setLocalSuccess(
-      `Backfilled null price slots on ${result.snapshotId}. Existing non-null prices remained immutable.`,
+      `Backfilled empty price slots on ${result.snapshotId}. Existing recorded prices remained immutable.`,
     );
     setEditingBackfillId(null);
     setBackfillPrices(EMPTY_PRICE_DRAFTS);
@@ -571,8 +614,8 @@ export function StageESnapshotPanel({
               </h3>
               <p className="text-xs text-neutral-600 dark:text-neutral-400">
                 {isAdminMode
-                  ? 'Admin verified · /shared_market_snapshots · Positive prices or null only.'
-                  : 'Personal unverified · /personal_market_snapshots · Private to your account.'}
+                  ? 'Admin Verified shared reference · Positive prices or awaiting slots only.'
+                  : 'Personal (Unverified) · Private to your account.'}
               </p>
             </div>
           </div>
@@ -591,6 +634,7 @@ export function StageESnapshotPanel({
                 disabled={isSubmitting || sortedReleases.length === 0}
                 onChange={(e) => {
                   setSelectedReleaseId(e.target.value);
+                  setAcknowledgedFallbackReleaseId(null);
                   setCreatePreviewConfirmed(false);
                   setLocalError(null);
                 }}
@@ -603,8 +647,8 @@ export function StageESnapshotPanel({
                     const def = INDICATOR_BY_ID.get(rel.indicatorId);
                     return (
                       <option key={rel.id} value={rel.id}>
-                        {def?.code ?? rel.indicatorCode} · {rel.referencePeriod} ·{' '}
-                        {rel.releaseStatus} ({rel.id})
+                        {def ? `${def.code} — ${def.name}` : rel.indicatorCode} ·{' '}
+                        {rel.referencePeriod} · {rel.releaseStatus}
                       </option>
                     );
                   })
@@ -701,7 +745,7 @@ export function StageESnapshotPanel({
 
             <div className="space-y-2 border-t border-neutral-200 pt-3 dark:border-neutral-800">
               <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                Horizon Prices (&gt; 0, leave blank for null)
+                Horizon Prices (&gt; 0, leave blank if unavailable)
               </p>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {MARKET_SNAPSHOT_PRICE_FIELDS.map((field) => (
@@ -737,24 +781,32 @@ export function StageESnapshotPanel({
             {/* Pure Payload Preview */}
             <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3.5 text-xs dark:border-neutral-800 dark:bg-neutral-900">
               <p className="font-semibold text-neutral-900 dark:text-neutral-100">
-                Deterministic Payload Preview
+                Snapshot Record Preview
               </p>
               {createParsedValidation.ok ? (
                 <dl className="mt-2 space-y-1 font-mono text-[11px] text-neutral-700 tabular-nums dark:text-neutral-300">
                   <div className="break-words">
-                    <dt className="inline text-neutral-500">Path: </dt>
+                    <dt className="inline text-neutral-500">Scope: </dt>
                     <dd className="inline font-semibold">
-                      {createParsedValidation.preview.docPath}
+                      {isAdminMode ? 'Shared Reference Snapshot' : 'Personal Snapshot'}
                     </dd>
                   </div>
                   <div>
                     <dt className="inline text-neutral-500">Tier: </dt>
                     <dd className="inline">
-                      {createParsedValidation.preview.payload.verificationStatus}
+                      {formatSnapshotTierLabel(
+                        createParsedValidation.preview.payload.verificationStatus,
+                      )}
                     </dd>
                   </div>
                   <div>
-                    <dt className="inline text-neutral-500">Release UTC: </dt>
+                    <dt className="inline text-neutral-500">
+                      Release UTC (
+                      {createParsedValidation.usingScheduledFallback
+                        ? 'scheduledReleaseUtc fallback'
+                        : 'sourcePublishedUtc'}
+                      ):{' '}
+                    </dt>
                     <dd className="inline">
                       {
                         formatDualTime(
@@ -771,25 +823,122 @@ export function StageESnapshotPanel({
               )}
             </div>
 
+            {selectedRelease &&
+              isUsingScheduledFallback &&
+              selectedScheduledReleaseUtcMs !== null && (() => {
+                const scheduledDual = formatDualTime(
+                  selectedScheduledReleaseUtcMs,
+                );
+                return (
+                  <div
+                    role="region"
+                    aria-label="Scheduled release timestamp fallback warning"
+                    className="space-y-2.5 rounded-lg border border-amber-400 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-600/70 dark:bg-amber-950/40 dark:text-amber-100"
+                  >
+                    <div className="flex items-start gap-2">
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="font-semibold">
+                          Actual Publication Timestamp Unavailable — Falling Back
+                          to Scheduled Release Time
+                        </p>
+                        <p className="font-mono text-[11px] leading-relaxed">
+                          sourcePublishedUtc: unavailable (null) · Fallback
+                          scheduledReleaseUtc: {scheduledDual.utcIso} (
+                          {scheduledDual.easternLabel})
+                        </p>
+                      </div>
+                    </div>
+
+                    <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed opacity-95">
+                      <li>
+                        Because <span className="font-mono">sourcePublishedUtc</span>{' '}
+                        is null on <span className="font-mono">{selectedRelease.id}</span>,
+                        snapshot <span className="font-mono">releaseTimestampUtc</span>{' '}
+                        will fall back to <span className="font-mono">scheduledReleaseUtc</span>.
+                      </li>
+                      <li>
+                        <span className="font-mono">releaseTimestampUtc</span>{' '}
+                        is immutable after snapshot creation through the current
+                        backfill workflow (only null horizon prices can be
+                        backfilled).
+                      </li>
+                      <li>
+                        If the actual publication time differs from the scheduled
+                        time, the 15m, 30m, 1h, and 4h market reaction
+                        measurements may be misaligned.
+                      </li>
+                    </ul>
+
+                    <label
+                      htmlFor={`snapshot-fallback-ack-${mode}`}
+                      className="flex min-h-[44px] cursor-pointer items-start gap-2.5 rounded-md border border-amber-400/80 bg-white/85 px-2.5 py-2 text-[11px] font-medium leading-relaxed text-neutral-950 dark:border-amber-700 dark:bg-neutral-950/70 dark:text-neutral-100"
+                    >
+                      <input
+                        id={`snapshot-fallback-ack-${mode}`}
+                        type="checkbox"
+                        checked={isScheduledFallbackAcknowledged}
+                        disabled={isSubmitting}
+                        onChange={(e) => {
+                          setAcknowledgedFallbackReleaseId(
+                            e.target.checked ? selectedRelease.id : null,
+                          );
+                          if (!e.target.checked) {
+                            setCreatePreviewConfirmed(false);
+                          }
+                        }}
+                        className="mt-0.5 h-4 w-4 shrink-0 accent-amber-600"
+                      />
+                      <span>
+                        I acknowledge that actual{' '}
+                        <span className="font-mono font-semibold">
+                          sourcePublishedUtc
+                        </span>{' '}
+                        is unavailable and confirm creating this snapshot using{' '}
+                        <span className="font-mono font-semibold">
+                          scheduledReleaseUtc ({scheduledDual.utcIso})
+                        </span>
+                        .
+                      </span>
+                    </label>
+                  </div>
+                );
+              })()}
+
             {createPreviewConfirmed && createParsedValidation.ok && (
               <div className="rounded-lg border border-amber-400 bg-amber-50/70 p-3 text-xs text-neutral-950 dark:border-amber-500/60 dark:bg-amber-950/30 dark:text-neutral-100">
                 <p className="font-semibold">
                   Confirm create-only snapshot write
                 </p>
                 <p className="mt-1 break-words text-neutral-700 dark:text-neutral-300">
-                  Non-null prices entered now become immutable on{' '}
+                  Entered prices become immutable on{' '}
                   <span className="font-mono">
                     {createParsedValidation.preview.snapshotId}
                   </span>
-                  . Null slots can be backfilled later.
+                  . Awaiting slots can be backfilled later.
                 </p>
+                {createParsedValidation.usingScheduledFallback && (
+                  <p className="mt-1.5 font-mono text-[11px] font-semibold text-amber-900 dark:text-amber-300">
+                    Immutable fallback timestamp:{' '}
+                    {
+                      formatDualTime(
+                        createParsedValidation.releaseTimestampUtcMs,
+                      ).utcIso
+                    }{' '}
+                    (scheduledReleaseUtc acknowledged)
+                  </p>
+                )}
               </div>
             )}
 
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                disabled={isSubmitting || !createParsedValidation.ok}
+                disabled={
+                  isSubmitting ||
+                  !createParsedValidation.ok ||
+                  blockedByScheduledFallbackAck
+                }
                 onClick={() => void handleCreateSubmit()}
                 className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-neutral-950 transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -835,7 +984,7 @@ export function StageESnapshotPanel({
                     : 'Your Personal Market Snapshots (Unverified)'}
                 </h3>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                  Existing non-null prices are locked; only null slots can be backfilled.
+                  Existing recorded prices are locked; only awaiting slots can be filled.
                 </p>
               </div>
               <button
@@ -897,6 +1046,7 @@ export function StageESnapshotPanel({
                     ? snapshot.sourceUrl
                     : null;
 
+                  const indDef = INDICATOR_BY_ID.get(snapshot.indicatorId);
                   return (
                     <article
                       key={snapshot.id}
@@ -912,12 +1062,15 @@ export function StageESnapshotPanel({
                             <span aria-hidden="true" className="text-neutral-400">
                               ·
                             </span>
-                            <span className="font-mono text-neutral-700 dark:text-neutral-300">
-                              {snapshot.releaseId}
+                            <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                              {indDef
+                                ? `${indDef.code} — ${indDef.name}`
+                                : snapshot.indicatorId}
                             </span>
                           </div>
                           <p className="mt-0.5 break-words font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
-                            ID: {snapshot.id} · {snapshot.verificationStatus}
+                            {snapshot.releaseId} ·{' '}
+                            {formatSnapshotTierLabel(snapshot.verificationStatus)}
                           </p>
                         </div>
 
@@ -936,7 +1089,9 @@ export function StageESnapshotPanel({
                             }}
                             className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-900 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-amber-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:hover:bg-neutral-800"
                           >
-                            {isEditingThis ? 'Close Backfill' : 'Backfill Null Slots'}
+                            {isEditingThis
+                              ? 'Close Backfill'
+                              : 'Backfill Awaiting Slots'}
                           </button>
                         ) : (
                           <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
@@ -990,7 +1145,7 @@ export function StageESnapshotPanel({
                       {isEditingThis && (
                         <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50 p-4 dark:border-neutral-800 dark:bg-neutral-900">
                           <p className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
-                            Null-Only Price Backfill · {snapshot.id}
+                            Empty-Slot Price Backfill · {snapshot.id}
                           </p>
                           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                             {MARKET_SNAPSHOT_PRICE_FIELDS.map((field) => {
@@ -1016,7 +1171,7 @@ export function StageESnapshotPanel({
                                     htmlFor={`backfill-${snapshot.id}-${field}`}
                                     className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300"
                                   >
-                                    {PRICE_FIELD_LABELS[field]} (Currently null)
+                                    {PRICE_FIELD_LABELS[field]} (Awaiting)
                                   </label>
                                   <input
                                     id={`backfill-${snapshot.id}-${field}`}
@@ -1144,7 +1299,7 @@ export function StageESnapshotPanel({
                           {snap.pairSymbol} · {snap.releaseId}
                         </span>
                         <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                          admin_verified
+                          {formatSnapshotTierLabel(snap.verificationStatus)}
                         </span>
                       </div>
                       <div className="grid grid-cols-2 gap-2 font-mono text-[11px] text-neutral-700 tabular-nums sm:grid-cols-5 dark:text-neutral-300">

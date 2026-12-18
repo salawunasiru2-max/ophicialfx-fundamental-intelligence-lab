@@ -117,7 +117,7 @@ export function Sidebar({
           {APP_CONFIG.currentStage}
         </p>
         <p className="mt-1 leading-relaxed">
-          USD coverage · Zero-cost stack · External feeds deferred
+          USD coverage · Zero-cost stack · Firestore &amp; official readers
         </p>
       </div>
     </div>

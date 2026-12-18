@@ -53,7 +53,7 @@ export function IndicatorRegistryView() {
               USD Macroeconomic Indicator Schema
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-              {USD_INDICATOR_REGISTRY.length} canonical USD release definitions for upcoming Stage 2 pipelines. Numeric readings and forecasts remain blank in Stage 1.
+              {USD_INDICATOR_REGISTRY.length} canonical USD release definitions mapped across official BLS, BEA, Federal Reserve, Census, DOL, ADP, and ISM sources.
             </p>
           </div>
 
@@ -255,7 +255,7 @@ export function IndicatorRegistryView() {
               </dd>
             </div>
             <div className="flex justify-between gap-4">
-              <dt className="text-slate-500 dark:text-slate-400">Stage 1 Feed Status</dt>
+              <dt className="text-slate-500 dark:text-slate-400">Data Feed Status</dt>
               <dd className="text-right font-mono text-xs text-slate-500 dark:text-slate-400">
                 {selectedIndicator.feedStatus}
               </dd>

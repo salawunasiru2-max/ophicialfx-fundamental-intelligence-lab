@@ -77,7 +77,7 @@ function formatRevisionBadge(obs: NormalizedNyFedEffrObservation): string {
 }
 
 /**
- * Temporary read-only NY Fed Markets Data API browser verification card.
+ * Permanent read-only NY Fed Markets Data API browser reader.
  * Never auto-fetches on mount, never writes to Firestore, and strictly separates
  * realized EFFR (percentRate) from FOMC target bounds (targetRateFrom / targetRateTo).
  */
@@ -161,19 +161,19 @@ export function NyFedEffrPreviewCard() {
 
   return (
     <section
-      aria-label="Temporary Read-Only NY Fed EFFR Browser Verification"
+      aria-label="Official NY Fed EFFR Browser Reader"
       className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
     >
       <div className="flex flex-col justify-between gap-4 border-b border-slate-200 px-6 py-4 lg:flex-row lg:items-center dark:border-slate-800">
         <div>
           <p className="font-mono text-xs font-semibold tracking-wide text-blue-700 uppercase dark:text-blue-400">
-            TEMPORARY READ-ONLY VERIFICATION · NY FED MARKETS DATA API
+            READ-ONLY NY FED MARKETS DATA API · SIMPLE CORS GET
           </p>
           <h3 className="mt-1 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
             Official NY Fed EFFR &amp; Target Range Browser Reader
           </h3>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Manual simple-CORS GET check against the official Federal Reserve Bank of New York API. Read-only; zero API keys and zero Firestore writes.
+            Manual on-demand official data retrieval from the Federal Reserve Bank of New York API. Read-only; zero API keys and zero Firestore writes.
           </p>
         </div>
 
@@ -194,7 +194,7 @@ export function NyFedEffrPreviewCard() {
       <div className="space-y-5 px-6 py-5">
         <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-200">
           <span className="font-semibold">
-            Daily Post-Effective Verification Notice:
+            Daily Post-Effective Timing Notice:
           </span>{' '}
           {NY_FED_EFFR_TIMING_NOTICE}
         </div>
@@ -365,7 +365,7 @@ export function NyFedEffrPreviewCard() {
 
               <div>
                 <span className="block text-slate-500 dark:text-slate-400">
-                  Verification Scope
+                  Publication Timing
                 </span>
                 <span className="mt-0.5 block font-medium text-slate-900 dark:text-slate-100">
                   Daily Post-Effective (~09:00 ET T+1)

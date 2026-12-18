@@ -373,6 +373,54 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function hasConsistentAccuracyRate(data) {
+      return (
+        ((data.correctCount + data.incorrectCount) == 0 && data.accuracyRate == null)
+        || (
+          (data.correctCount + data.incorrectCount) > 0
+          && data.accuracyRate is number
+          && data.accuracyRate >= 0
+          && data.accuracyRate <= 1
+          && data.accuracyRate >= ((data.correctCount * 1.0) / (data.correctCount + data.incorrectCount)) - 0.000000001
+          && data.accuracyRate <= ((data.correctCount * 1.0) / (data.correctCount + data.incorrectCount)) + 0.000000001
+        )
+      );
+    }
+
+    function isCanonicalPersonalSummaryId(summaryId, data) {
+      return data.ownerUid is string
+        && (
+          (
+            data.metricScope == 'economic_forecast'
+            && summaryId == ('personal__' + data.ownerUid + '__' + data.indicatorScope + '__economic_forecast')
+          )
+          || (
+            data.metricScope == 'usd_reaction'
+            && (
+              summaryId == ('personal__' + data.ownerUid + '__' + data.indicatorScope + '__usd_reaction__15m')
+              || summaryId == ('personal__' + data.ownerUid + '__' + data.indicatorScope + '__usd_reaction__30m')
+              || summaryId == ('personal__' + data.ownerUid + '__' + data.indicatorScope + '__usd_reaction__1h')
+              || summaryId == ('personal__' + data.ownerUid + '__' + data.indicatorScope + '__usd_reaction__4h')
+            )
+          )
+        );
+    }
+
+    function isValidPersonalAccuracySummary(summaryId, data) {
+      return isValidAccuracySummary(data, 'personal_unverified')
+        && data.id == summaryId
+        && data.ownerUid == request.auth.uid
+        && isCanonicalPersonalSummaryId(summaryId, data)
+        && hasConsistentAccuracyRate(data)
+        && data.lastComputedUtc == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function hasValidSummaryIndicatorScope(indicatorScope) {
+      return indicatorScope == 'ALL_USD'
+        || exists(/databases/$(database)/documents/indicators/$(indicatorScope));
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -735,20 +783,22 @@ service cloud.firestore {
         && resource.data.ownerUid == request.auth.uid;
       allow create: if isVerifiedUser()
         && isValidId(summaryId)
-        && isValidAccuracySummary(incoming(), 'personal_unverified')
-        && incoming().id == summaryId
-        && incoming().ownerUid == request.auth.uid
-        && incoming().updatedAt == request.time;
+        && isValidPersonalAccuracySummary(summaryId, incoming())
+        && hasValidSummaryIndicatorScope(incoming().indicatorScope);
       allow update: if isVerifiedUser()
         && isValidId(summaryId)
-        && isValidAccuracySummary(incoming(), 'personal_unverified')
+        && isValidPersonalAccuracySummary(summaryId, incoming())
         && existing().ownerUid == request.auth.uid
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().indicatorScope == existing().indicatorScope
         && incoming().metricScope == existing().metricScope
         && incoming().verificationTier == existing().verificationTier
-        && incoming().updatedAt == request.time;
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalEvaluated', 'correctCount', 'incorrectCount', 'inconclusiveCount',
+          'accuracyRate', 'lastComputedUtc', 'updatedAt'
+        ])
+        && hasValidSummaryIndicatorScope(incoming().indicatorScope);
       allow delete: if false;
     }
 
