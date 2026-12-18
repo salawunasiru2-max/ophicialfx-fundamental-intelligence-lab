@@ -185,14 +185,24 @@ export function buildRevisionAwareEvaluationId(
 export function parseRevisionAwareEvaluationId(
   evaluationId: string,
 ): ParsedRevisionAwareEvaluationId | null {
-  const match = /^([a-zA-Z0-9_-]+)__rev(\d+)__(15m|30m|1h|4h)$/.exec(
+  if (
+    typeof evaluationId !== 'string' ||
+    !VALID_DOC_ID_PATTERN.test(evaluationId)
+  ) {
+    return null;
+  }
+  const match = /^([a-zA-Z0-9_-]+)__rev(0|[1-9]\d*)__(15m|30m|1h|4h)$/.exec(
     evaluationId,
   );
   if (!match) {
     return null;
   }
   const revisionNumber = Number(match[2]);
-  if (!Number.isSafeInteger(revisionNumber) || revisionNumber < 0) {
+  if (
+    !Number.isSafeInteger(revisionNumber) ||
+    revisionNumber < 0 ||
+    String(revisionNumber) !== match[2]
+  ) {
     return null;
   }
   return {
@@ -832,21 +842,51 @@ export interface AggregatedAccuracyBucket {
   accuracyRate: number | null;
 }
 
-function resolveRevisionNumber(record: EvaluableRecordInput): number {
-  if (record.revisionNumber !== undefined) {
-    if (!Number.isInteger(record.revisionNumber) || record.revisionNumber < 0) {
-      throw new Error(
-        `Invalid revisionNumber "${String(record.revisionNumber)}" on record "${record.id}".`,
-      );
-    }
-    return record.revisionNumber;
+export function resolveRevisionNumber(
+  record: EvaluableRecordInput,
+): number | null {
+  if (
+    !VALID_DOC_ID_PATTERN.test(record.id) ||
+    !VALID_DOC_ID_PATTERN.test(record.ownerUid) ||
+    !VALID_DOC_ID_PATTERN.test(record.forecastId) ||
+    !VALID_DOC_ID_PATTERN.test(record.releaseId) ||
+    !VALID_DOC_ID_PATTERN.test(record.indicatorId) ||
+    !USD_REACTION_HORIZONS.includes(record.evaluationHorizon)
+  ) {
+    return null;
   }
 
   const parsed = parseRevisionAwareEvaluationId(record.id);
-  return parsed ? parsed.revisionNumber : 0;
+  if (!parsed) {
+    return null;
+  }
+
+  if (
+    parsed.forecastId !== record.forecastId ||
+    parsed.horizon !== record.evaluationHorizon
+  ) {
+    return null;
+  }
+
+  const expectedCanonicalId = `${record.forecastId}__rev${parsed.revisionNumber}__${record.evaluationHorizon}`;
+  if (record.id !== expectedCanonicalId) {
+    return null;
+  }
+
+  if (record.revisionNumber !== undefined) {
+    if (
+      !Number.isInteger(record.revisionNumber) ||
+      record.revisionNumber < 0 ||
+      record.revisionNumber !== parsed.revisionNumber
+    ) {
+      return null;
+    }
+  }
+
+  return parsed.revisionNumber;
 }
 
-function selectDeduplicatedRecords(
+export function selectDeduplicatedRecords(
   records: readonly EvaluableRecordInput[],
   metricScope: AccuracyMetricScope,
   revisionPolicy: RevisionAggregationPolicy,
@@ -858,6 +898,9 @@ function selectDeduplicatedRecords(
 
   for (const record of records) {
     const rev = resolveRevisionNumber(record);
+    if (rev === null) {
+      continue;
+    }
     if (revisionPolicy === 'initial_release_only' && rev !== 0) {
       continue;
     }

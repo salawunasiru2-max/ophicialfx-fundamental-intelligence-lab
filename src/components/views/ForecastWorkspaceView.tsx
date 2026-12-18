@@ -3646,8 +3646,11 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
                                   e.id,
                                 );
                                 return (
-                                  parsed?.revisionNumber ===
-                                  matchingRelease.revisionNumber
+                                  parsed !== null &&
+                                  parsed.forecastId === e.forecastId &&
+                                  parsed.horizon === e.evaluationHorizon &&
+                                  parsed.revisionNumber ===
+                                    matchingRelease.revisionNumber
                                 );
                               });
 

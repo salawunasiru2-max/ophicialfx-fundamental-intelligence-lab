@@ -13,8 +13,10 @@ import {
   DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
   extractSnapshotPriceForHorizon,
   parseRevisionAwareEvaluationId,
+  resolveRevisionNumber,
   scoreEconomicForecast,
   scoreUsdMarketReaction,
+  selectDeduplicatedRecords,
   USD_REACTION_HORIZON_MS,
 } from '../forecastScoringEngine';
 
@@ -627,6 +629,103 @@ describe('forecastScoringEngine — Domain Contracts & Pure Scoring', () => {
       expect(personalNfpEcon?.totalEvaluated).toBe(1);
       expect(personalNfpEcon?.inconclusiveCount).toBe(1);
       expect(personalNfpEcon?.accuracyRate).toBeNull();
+    });
+
+    it('rejects non-canonical, forged-revision, leading-zero, and internally inconsistent records during resolveRevisionNumber, selectDeduplicatedRecords, and aggregation', () => {
+      expect(parseRevisionAwareEvaluationId('userA__usd-nfp__2026-11__rev01__15m')).toBeNull();
+      expect(parseRevisionAwareEvaluationId('a'.repeat(120) + '__rev0__15m')).toBeNull();
+
+      const validRev0 = {
+        id: 'userA__usd-nfp__2026-11__rev0__15m',
+        ownerUid: 'userA',
+        forecastId: 'userA__usd-nfp__2026-11',
+        releaseId: 'usd-nfp__2026-11',
+        indicatorId: 'usd-nfp',
+        evaluationHorizon: '15m' as const,
+        economicOutcome: 'incorrect' as const,
+        usdReactionOutcome: 'incorrect' as const,
+        verificationTier: 'personal_unverified' as const,
+      };
+
+      const forgedRev99WrongForecast = {
+        ...validRev0,
+        id: 'otherForecast__rev99__15m',
+        economicOutcome: 'correct' as const,
+        usdReactionOutcome: 'correct' as const,
+      };
+
+      const forgedRev99WrongHorizon = {
+        ...validRev0,
+        id: 'userA__usd-nfp__2026-11__rev99__4h',
+        economicOutcome: 'correct' as const,
+        usdReactionOutcome: 'correct' as const,
+      };
+
+      const arbitraryId = {
+        ...validRev0,
+        id: 'arbitrary-legacy-doc-id',
+        economicOutcome: 'correct' as const,
+        usdReactionOutcome: 'correct' as const,
+      };
+
+      const leadingZeroId = {
+        ...validRev0,
+        id: 'userA__usd-nfp__2026-11__rev01__15m',
+        economicOutcome: 'correct' as const,
+        usdReactionOutcome: 'correct' as const,
+      };
+
+      const explicitRevMismatch = {
+        ...validRev0,
+        revisionNumber: 99,
+        economicOutcome: 'correct' as const,
+        usdReactionOutcome: 'correct' as const,
+      };
+
+      expect(resolveRevisionNumber(validRev0)).toBe(0);
+      expect(resolveRevisionNumber(forgedRev99WrongForecast)).toBeNull();
+      expect(resolveRevisionNumber(forgedRev99WrongHorizon)).toBeNull();
+      expect(resolveRevisionNumber(arbitraryId)).toBeNull();
+      expect(resolveRevisionNumber(leadingZeroId)).toBeNull();
+      expect(resolveRevisionNumber(explicitRevMismatch)).toBeNull();
+
+      const deduped = selectDeduplicatedRecords(
+        [
+          validRev0,
+          forgedRev99WrongForecast,
+          forgedRev99WrongHorizon,
+          arbitraryId,
+          leadingZeroId,
+          explicitRevMismatch,
+        ],
+        'economic_forecast',
+        'latest_revision',
+      );
+      expect(deduped).toEqual([validRev0]);
+
+      const summaries = aggregateAccuracySummaries([
+        validRev0,
+        forgedRev99WrongForecast,
+        forgedRev99WrongHorizon,
+        arbitraryId,
+        leadingZeroId,
+        explicitRevMismatch,
+      ]);
+      const nfpEcon = summaries.find(
+        (b) => b.summaryId === 'personal__userA__usd-nfp__economic_forecast',
+      );
+      expect(nfpEcon?.totalEvaluated).toBe(1);
+      expect(nfpEcon?.correctCount).toBe(0);
+      expect(nfpEcon?.incorrectCount).toBe(1);
+      expect(nfpEcon?.accuracyRate).toBe(0);
+
+      const allUsd15m = summaries.find(
+        (b) => b.summaryId === 'personal__userA__ALL_USD__usd_reaction__15m',
+      );
+      expect(allUsd15m?.totalEvaluated).toBe(1);
+      expect(allUsd15m?.correctCount).toBe(0);
+      expect(allUsd15m?.incorrectCount).toBe(1);
+      expect(allUsd15m?.accuracyRate).toBe(0);
     });
   });
 });

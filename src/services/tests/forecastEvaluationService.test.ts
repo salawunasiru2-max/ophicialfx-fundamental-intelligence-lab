@@ -1445,4 +1445,64 @@ describe('forecastEvaluationService (Step E1-B)', () => {
     expect(backdatedRes.document.usdReactionOutcome).toBe('pending');
     expect(backdatedRes.document.usdHorizonChangePct).toBeNull();
   });
+
+  it('excludes malformed, arbitrary-ID, and doc-key-mismatched records during recomputePersonalAccuracySummaries without replacing legitimate evaluations', async () => {
+    setResearcherUser('researcher_a', true);
+
+    // Persist a legitimate personal evaluation at rev0 and ensure forged or mismatched records cannot supersede it.
+    const validEval = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-cpi-headline__2026-11',
+      releaseId: 'usd-cpi-headline__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-cpi-headline__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(validEval.ok).toBe(true);
+    if (!validEval.ok) return;
+
+    const baseDoc = { ...docs.get(`personal_evaluations/${validEval.evaluationId}`)! };
+
+    // 1. Doc with arbitrary key + spoofed canonical payload.id claiming rev99 correct
+    docs.set('personal_evaluations/arbitrary-key-spoof', {
+      ...baseDoc,
+      id: 'researcher_a__usd-cpi-headline__2026-11__rev99__15m',
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    });
+
+    // 2. Doc with forged __rev99__ ID belonging to another forecastId
+    docs.set('personal_evaluations/other_forecast__rev99__15m', {
+      ...baseDoc,
+      id: 'other_forecast__rev99__15m',
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    });
+
+    // 3. Doc with horizon mismatch between ID (__4h) and record (15m)
+    docs.set('personal_evaluations/researcher_a__usd-cpi-headline__2026-11__rev99__4h', {
+      ...baseDoc,
+      id: 'researcher_a__usd-cpi-headline__2026-11__rev99__4h',
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    });
+
+    const recompute = await recomputePersonalAccuracySummaries({ confirmWrite: true });
+    expect(recompute.ok).toBe(true);
+    if (!recompute.ok) return;
+
+    const cpiEcon = recompute.summaries.find(
+      (s) =>
+        s.summaryId ===
+        'personal__researcher_a__usd-cpi-headline__economic_forecast',
+    );
+    expect(cpiEcon?.document.totalEvaluated).toBe(1);
+    expect(cpiEcon?.document.correctCount).toBe(
+      validEval.document.economicOutcome === 'correct' ? 1 : 0,
+    );
+    expect(cpiEcon?.document.incorrectCount).toBe(
+      validEval.document.economicOutcome === 'incorrect' ? 1 : 0,
+    );
+  });
 });

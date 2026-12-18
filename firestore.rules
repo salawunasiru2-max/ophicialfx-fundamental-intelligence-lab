@@ -947,10 +947,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isCanonicalPersonalEvaluationId(evalData, releaseData) {
+      return releaseData.revisionNumber is int
+        && releaseData.revisionNumber >= 0
+        && evalData.id == (
+          evalData.forecastId
+          + '__rev'
+          + string(releaseData.revisionNumber)
+          + '__'
+          + evalData.evaluationHorizon
+        );
+    }
+
     function isValidPersonalEvaluationLinks(evalData, forecastPath, releasePath) {
       let forecastData = get(forecastPath).data;
       let releaseData = get(releasePath).data;
       return forecastData.ownerUid == request.auth.uid
+        && isCanonicalPersonalEvaluationId(evalData, releaseData)
         && hasValidEvaluationSources(evalData, forecastData, releaseData)
         && hasValidPersonalEconomicEvaluation(evalData, forecastData, releaseData)
         && hasValidPersonalUsdReaction(evalData, forecastData, releaseData);

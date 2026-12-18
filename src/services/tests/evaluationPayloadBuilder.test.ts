@@ -834,7 +834,7 @@ describe('evaluationPayloadBuilder (Step E1-A)', () => {
 
       const longOwnerBatch = buildAccuracySummaryBatchPayloads([
         {
-          id: 'eval_1',
+          id: 'f_1__rev0__15m',
           ownerUid: 'u'.repeat(110),
           forecastId: 'f_1',
           releaseId: 'usd-nfp__2026-11',
@@ -851,14 +851,26 @@ describe('evaluationPayloadBuilder (Step E1-A)', () => {
 
       const validBatch = buildAccuracySummaryBatchPayloads([
         {
-          id: 'eval_valid__rev0__15m',
+          id: 'f_1__rev0__15m',
+          ownerUid: 'researcher_a',
+          forecastId: 'f_1',
+          releaseId: 'usd-nfp__2026-11',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '15m',
+          economicOutcome: 'incorrect',
+          usdReactionOutcome: 'incorrect',
+          verificationTier: 'personal_unverified',
+        },
+        {
+          // Forged rev99 ID belonging to another forecast must never supersede f_1__rev0__15m
+          id: 'other_forecast__rev99__15m',
           ownerUid: 'researcher_a',
           forecastId: 'f_1',
           releaseId: 'usd-nfp__2026-11',
           indicatorId: 'usd-nfp',
           evaluationHorizon: '15m',
           economicOutcome: 'correct',
-          usdReactionOutcome: 'incorrect',
+          usdReactionOutcome: 'correct',
           verificationTier: 'personal_unverified',
         },
       ]);
@@ -868,6 +880,10 @@ describe('evaluationPayloadBuilder (Step E1-A)', () => {
       const entry = validBatch.data.personalSummaries.find(
         (s) => s.summaryId === 'personal__researcher_a__usd-nfp__economic_forecast',
       )!;
+      expect(entry.payload.totalEvaluated).toBe(1);
+      expect(entry.payload.incorrectCount).toBe(1);
+      expect(entry.payload.correctCount).toBe(0);
+      expect(entry.payload.accuracyRate).toBe(0);
 
       const validUpdate = buildAccuracySummaryUpdatePayload(
         {

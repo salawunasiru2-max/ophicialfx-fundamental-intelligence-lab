@@ -1486,6 +1486,10 @@ export function StageEEvaluationPanel({
             <div className="divide-y divide-neutral-200 dark:divide-neutral-800">
               {evaluations.map((rec) => {
                 const parsedId = parseRevisionAwareEvaluationId(rec.id);
+                const isCanonicalId =
+                  parsedId !== null &&
+                  parsedId.forecastId === rec.forecastId &&
+                  parsedId.horizon === rec.evaluationHorizon;
                 const def = INDICATOR_BY_ID.get(rec.indicatorId);
                 return (
                   <article
@@ -1498,7 +1502,7 @@ export function StageEEvaluationPanel({
                         <p className="font-mono text-sm font-bold text-neutral-950 dark:text-white">
                           {def ? `${def.code} — ${def.name}` : rec.indicatorId} · Horizon{' '}
                           {rec.evaluationHorizon}
-                          {parsedId ? ` · Rev #${parsedId.revisionNumber}` : ''}
+                          {isCanonicalId ? ` · Rev #${parsedId.revisionNumber}` : ''}
                         </p>
                         <p className="mt-0.5 break-words font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
                           {formatVerificationTierLabel(rec.verificationTier)} ·{' '}

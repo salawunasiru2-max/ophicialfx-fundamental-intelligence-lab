@@ -2322,7 +2322,7 @@ export async function recomputePersonalAccuracySummaries(
     };
   }
 
-  let rawDocs: EvaluationRecordDoc[];
+  let rawEntries: Array<{ doc: EvaluationRecordDoc; hasMatchingDocId: boolean }>;
   try {
     const snap = await getDocsFromServer(
       query(
@@ -2330,9 +2330,15 @@ export async function recomputePersonalAccuracySummaries(
         where('ownerUid', '==', ownerUid),
       ),
     );
-    rawDocs = snap.docs.map((d) =>
-      normalizeEvaluationReadDoc(d.data() as EvaluationRecordDoc, d.id),
-    );
+    rawEntries = snap.docs.map((d) => {
+      const rawData = d.data() as EvaluationRecordDoc;
+      return {
+        doc: normalizeEvaluationReadDoc(rawData, d.id),
+        hasMatchingDocId:
+          rawData.id === undefined ||
+          (typeof rawData.id === 'string' && rawData.id === d.id),
+      };
+    });
   } catch (error) {
     const classified = classifyFirestoreEvalError(error, null);
     return {
@@ -2349,6 +2355,8 @@ export async function recomputePersonalAccuracySummaries(
       failedSummaries: [],
     };
   }
+
+  const rawDocs = rawEntries.map((entry) => entry.doc);
 
   // Strict tier & ownership isolation guard
   for (const record of rawDocs) {
@@ -2384,8 +2392,12 @@ export async function recomputePersonalAccuracySummaries(
     }
   }
 
+  const consistentDocs = rawEntries
+    .filter((entry) => entry.hasMatchingDocId)
+    .map((entry) => entry.doc);
+
   const batchBuilt = buildAccuracySummaryBatchPayloads(
-    rawDocs.map(toEvaluableRecordInput),
+    consistentDocs.map(toEvaluableRecordInput),
     {
       revisionPolicy: input.revisionPolicy ?? 'latest_revision',
       includeAllUsdRollup: input.includeAllUsdRollup ?? true,
@@ -2494,14 +2506,20 @@ export async function recomputeVerifiedAccuracySummaries(
     };
   }
 
-  let rawDocs: EvaluationRecordDoc[];
+  let rawEntries: Array<{ doc: EvaluationRecordDoc; hasMatchingDocId: boolean }>;
   try {
     const snap = await getDocsFromServer(
       collection(services.db, VERIFIED_OUTCOMES_COLLECTION),
     );
-    rawDocs = snap.docs.map((d) =>
-      normalizeEvaluationReadDoc(d.data() as EvaluationRecordDoc, d.id),
-    );
+    rawEntries = snap.docs.map((d) => {
+      const rawData = d.data() as EvaluationRecordDoc;
+      return {
+        doc: normalizeEvaluationReadDoc(rawData, d.id),
+        hasMatchingDocId:
+          rawData.id === undefined ||
+          (typeof rawData.id === 'string' && rawData.id === d.id),
+      };
+    });
   } catch (error) {
     const classified = classifyFirestoreEvalError(error, null);
     return {
@@ -2518,6 +2536,8 @@ export async function recomputeVerifiedAccuracySummaries(
       failedSummaries: [],
     };
   }
+
+  const rawDocs = rawEntries.map((entry) => entry.doc);
 
   // Strict tier isolation guard
   for (const record of rawDocs) {
@@ -2538,8 +2558,12 @@ export async function recomputeVerifiedAccuracySummaries(
     }
   }
 
+  const consistentDocs = rawEntries
+    .filter((entry) => entry.hasMatchingDocId)
+    .map((entry) => entry.doc);
+
   const batchBuilt = buildAccuracySummaryBatchPayloads(
-    rawDocs.map(toEvaluableRecordInput),
+    consistentDocs.map(toEvaluableRecordInput),
     {
       revisionPolicy: input.revisionPolicy ?? 'latest_revision',
       includeAllUsdRollup: input.includeAllUsdRollup ?? true,

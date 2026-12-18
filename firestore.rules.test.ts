@@ -1313,8 +1313,8 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
 
       // Cannot omit economicErrorAmount on correct/incorrect economicOutcome
       await assertFails(
-        setDoc(doc(userADb, 'personal_evaluations', 'eval-missing-err-amount'), {
-          id: 'eval-missing-err-amount',
+        setDoc(doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`), {
+          id: `${lockedForecastId}__rev0__15m`,
           ownerUid: USER_A_UID,
           forecastId: lockedForecastId,
           releaseId: RELEASE_ID,
@@ -1336,8 +1336,8 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
 
       // Cannot omit usdHorizonChangePct on correct/incorrect usdReactionOutcome
       await assertFails(
-        setDoc(doc(userADb, 'personal_evaluations', 'eval-missing-pct'), {
-          id: 'eval-missing-pct',
+        setDoc(doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`), {
+          id: `${lockedForecastId}__rev0__15m`,
           ownerUid: USER_A_UID,
           forecastId: lockedForecastId,
           releaseId: RELEASE_ID,
@@ -1359,8 +1359,8 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
 
       // Cannot claim 'correct' when release actualValue is null
       await assertFails(
-        setDoc(doc(userADb, 'personal_evaluations', 'eval-missing-actual'), {
-          id: 'eval-missing-actual',
+        setDoc(doc(userADb, 'personal_evaluations', `${lockedForecastMissingReleaseId}__rev0__15m`), {
+          id: `${lockedForecastMissingReleaseId}__rev0__15m`,
           ownerUid: USER_A_UID,
           forecastId: lockedForecastMissingReleaseId,
           releaseId: RELEASE_MISSING_ACTUAL_ID,
@@ -1382,8 +1382,8 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
 
       // Cannot claim USD reaction 'correct' when snapshot priceAt15m is null
       await assertFails(
-        setDoc(doc(userADb, 'personal_evaluations', 'eval-missing-15m'), {
-          id: 'eval-missing-15m',
+        setDoc(doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`), {
+          id: `${lockedForecastId}__rev0__15m`,
           ownerUid: USER_A_UID,
           forecastId: lockedForecastId,
           releaseId: RELEASE_ID,
@@ -1403,21 +1403,22 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         }),
       );
 
-      // Valid personal_evaluations against shared_market_snapshots succeeds
+      // Valid personal_evaluations against shared_market_snapshots succeeds (30m canonical ID)
+      const validSharedEvalId = `${lockedForecastId}__rev0__30m`;
       await assertSucceeds(
-        setDoc(doc(userADb, 'personal_evaluations', 'eval-valid-shared'), {
-          id: 'eval-valid-shared',
+        setDoc(doc(userADb, 'personal_evaluations', validSharedEvalId), {
+          id: validSharedEvalId,
           ownerUid: USER_A_UID,
           forecastId: lockedForecastId,
           releaseId: RELEASE_ID,
           snapshotSource: 'shared',
           snapshotId: SHARED_SNAPSHOT_ID,
           indicatorId: INDICATOR_ID,
-          evaluationHorizon: '15m',
+          evaluationHorizon: '30m',
           economicOutcome: 'correct',
           usdReactionOutcome: 'correct',
           economicErrorAmount: 10,
-          usdHorizonChangePct: 0.355,
+          usdHorizonChangePct: 0.432,
           verificationTier: 'personal_unverified',
           evaluationSource: 'client_browser',
           evaluatedAt: serverTimestamp(),
@@ -1426,10 +1427,11 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         }),
       );
 
-      // Valid personal_evaluations against personal_market_snapshots succeeds
+      // Valid personal_evaluations against personal_market_snapshots succeeds (15m canonical ID)
+      const validPersonalEvalId = `${lockedForecastId}__rev0__15m`;
       await assertSucceeds(
-        setDoc(doc(userADb, 'personal_evaluations', 'eval-valid-personal'), {
-          id: 'eval-valid-personal',
+        setDoc(doc(userADb, 'personal_evaluations', validPersonalEvalId), {
+          id: validPersonalEvalId,
           ownerUid: USER_A_UID,
           forecastId: lockedForecastId,
           releaseId: RELEASE_ID,
@@ -1451,11 +1453,11 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
 
       // Cannot alter or delete personal_evaluations once recorded
       await assertFails(
-        updateDoc(doc(userADb, 'personal_evaluations', 'eval-valid-shared'), {
+        updateDoc(doc(userADb, 'personal_evaluations', validSharedEvalId), {
           economicOutcome: 'incorrect',
         }),
       );
-      await assertFails(deleteDoc(doc(userADb, 'personal_evaluations', 'eval-valid-shared')));
+      await assertFails(deleteDoc(doc(userADb, 'personal_evaluations', validSharedEvalId)));
     });
 
     it('enforces Stage E1-B evaluation edge cases: range-only downgrade, pending/inconclusive, numeric zero, rev0/rev1 duplicates, cross-user isolation, and shared-snapshot audit parity', async () => {
@@ -1951,8 +1953,8 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
 
       // User B cannot evaluate User A's forecast (claiming either B or A as ownerUid)
       await assertFails(
-        setDoc(doc(userBDb, 'personal_evaluations', 'cross-forecast-as-b'), {
-          id: 'cross-forecast-as-b',
+        setDoc(doc(userBDb, 'personal_evaluations', `${lockedForecastId}__rev1__30m`), {
+          id: `${lockedForecastId}__rev1__30m`,
           ownerUid: USER_B_UID,
           forecastId: lockedForecastId,
           releaseId: RELEASE_ID,
@@ -1972,8 +1974,8 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         }),
       );
       await assertFails(
-        setDoc(doc(userBDb, 'personal_evaluations', 'cross-forecast-as-a'), {
-          id: 'cross-forecast-as-a',
+        setDoc(doc(userBDb, 'personal_evaluations', `${lockedForecastId}__rev1__30m`), {
+          id: `${lockedForecastId}__rev1__30m`,
           ownerUid: USER_A_UID,
           forecastId: lockedForecastId,
           releaseId: RELEASE_ID,
@@ -2364,16 +2366,16 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // 1. Fabricated economicErrorAmount (99 instead of 215 - 205 = 10)
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-bad-econ-error'),
-          baseEval({ id: 'adv-bad-econ-error', economicErrorAmount: 99 }),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`),
+          baseEval({ id: `${lockedForecastId}__rev0__15m`, economicErrorAmount: 99 }),
         ),
       );
 
       // 2. In-range forecast (215 in [185, 225]) falsely marked 'incorrect'
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-range-false-incorrect'),
-          baseEval({ id: 'adv-range-false-incorrect', economicOutcome: 'incorrect' }),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`),
+          baseEval({ id: `${lockedForecastId}__rev0__15m`, economicOutcome: 'incorrect' }),
         ),
       );
 
@@ -2401,9 +2403,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       });
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-range-false-correct'),
+          doc(userADb, 'personal_evaluations', `${tightRangeForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-range-false-correct',
+            id: `${tightRangeForecastId}__rev0__15m`,
             forecastId: tightRangeForecastId,
             economicOutcome: 'correct',
           }),
@@ -2413,9 +2415,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // 4. Half-range and inverted-range forecasts cannot claim 'correct' or 'incorrect'; must be 'inconclusive'
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-half-range-scored'),
+          doc(userADb, 'personal_evaluations', `${halfRangeForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-half-range-scored',
+            id: `${halfRangeForecastId}__rev0__15m`,
             forecastId: halfRangeForecastId,
             economicOutcome: 'correct',
           }),
@@ -2423,9 +2425,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-inv-range-scored'),
+          doc(userADb, 'personal_evaluations', `${invertedRangeForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-inv-range-scored',
+            id: `${invertedRangeForecastId}__rev0__15m`,
             forecastId: invertedRangeForecastId,
             economicOutcome: 'incorrect',
           }),
@@ -2433,9 +2435,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertSucceeds(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-half-range-inconclusive'),
+          doc(userADb, 'personal_evaluations', `${halfRangeForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-half-range-inconclusive',
+            id: `${halfRangeForecastId}__rev0__15m`,
             forecastId: halfRangeForecastId,
             economicOutcome: 'inconclusive',
             economicErrorAmount: 10,
@@ -2446,9 +2448,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // 5. Point forecast exact match (215 == 215) cannot be marked 'incorrect'
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-point-exact-incorrect'),
+          doc(userADb, 'personal_evaluations', `${pointExactForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-point-exact-incorrect',
+            id: `${pointExactForecastId}__rev0__15m`,
             forecastId: pointExactForecastId,
             economicOutcome: 'incorrect',
             economicErrorAmount: 0,
@@ -2457,9 +2459,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertSucceeds(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-point-exact-correct'),
+          doc(userADb, 'personal_evaluations', `${pointExactForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-point-exact-correct',
+            id: `${pointExactForecastId}__rev0__15m`,
             forecastId: pointExactForecastId,
             economicOutcome: 'correct',
             economicErrorAmount: 0,
@@ -2470,9 +2472,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // 6. Released indicator cannot claim economicOutcome 'pending' or 'inconclusive' (when scorable)
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-released-as-pending'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-released-as-pending',
+            id: `${lockedForecastId}__rev0__15m`,
             economicOutcome: 'pending',
             economicErrorAmount: null,
           }),
@@ -2480,9 +2482,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-released-as-inconclusive'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-released-as-inconclusive',
+            id: `${lockedForecastId}__rev0__15m`,
             economicOutcome: 'inconclusive',
             economicErrorAmount: null,
           }),
@@ -2492,9 +2494,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // 7. Scheduled release can be 'pending' with null error, cannot be 'correct'/'incorrect'
       await assertSucceeds(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-scheduled-pending'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastMissingReleaseId}__rev0__15m`),
           baseEval({
-            id: 'adv-scheduled-pending',
+            id: `${lockedForecastMissingReleaseId}__rev0__15m`,
             forecastId: lockedForecastMissingReleaseId,
             releaseId: RELEASE_MISSING_ACTUAL_ID,
             snapshotId: null,
@@ -2510,23 +2512,23 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // 1. Fabricated usdHorizonChangePct (2.5 or -0.355 instead of +0.355)
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-bad-usd-pct'),
-          baseEval({ id: 'adv-bad-usd-pct', usdHorizonChangePct: 2.5 }),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`),
+          baseEval({ id: `${lockedForecastId}__rev0__15m`, usdHorizonChangePct: 2.5 }),
         ),
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-flipped-usd-pct'),
-          baseEval({ id: 'adv-flipped-usd-pct', usdHorizonChangePct: -0.355 }),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`),
+          baseEval({ id: `${lockedForecastId}__rev0__15m`, usdHorizonChangePct: -0.355 }),
         ),
       );
 
       // 2. Flat move (1.39 -> 1.39): bullish cannot claim 'correct'; neutral cannot claim 'incorrect'
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-flat-bullish-correct'),
+          doc(userADb, 'personal_evaluations', `${flatBullishForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-flat-bullish-correct',
+            id: `${flatBullishForecastId}__rev0__15m`,
             forecastId: flatBullishForecastId,
             snapshotId: flatSnapshotId,
             usdReactionOutcome: 'correct',
@@ -2536,9 +2538,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertSucceeds(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-flat-bullish-incorrect'),
+          doc(userADb, 'personal_evaluations', `${flatBullishForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-flat-bullish-incorrect',
+            id: `${flatBullishForecastId}__rev0__15m`,
             forecastId: flatBullishForecastId,
             snapshotId: flatSnapshotId,
             usdReactionOutcome: 'incorrect',
@@ -2548,9 +2550,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-flat-neutral-incorrect'),
+          doc(userADb, 'personal_evaluations', `${flatNeutralForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-flat-neutral-incorrect',
+            id: `${flatNeutralForecastId}__rev0__15m`,
             forecastId: flatNeutralForecastId,
             snapshotId: flatSnapshotId,
             usdReactionOutcome: 'incorrect',
@@ -2562,9 +2564,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // 3. Cannot claim 'inconclusive' when known pair has valid release & horizon prices
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-dodge-usd-inconclusive'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-dodge-usd-inconclusive',
+            id: `${lockedForecastId}__rev0__15m`,
             usdReactionOutcome: 'inconclusive',
             usdHorizonChangePct: null,
           }),
@@ -2574,9 +2576,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // C) Horizon timing against request.time (recentReleaseUtc = now - 5m)
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-premature-15m-correct'),
+          doc(userADb, 'personal_evaluations', `${recentForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-premature-15m-correct',
+            id: `${recentForecastId}__rev0__15m`,
             forecastId: recentForecastId,
             releaseId: recentReleaseId,
             snapshotSource: 'shared',
@@ -2589,9 +2591,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-premature-backdated-snap'),
+          doc(userADb, 'personal_evaluations', `${recentForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-premature-backdated-snap',
+            id: `${recentForecastId}__rev0__15m`,
             forecastId: recentForecastId,
             releaseId: recentReleaseId,
             snapshotSource: 'personal',
@@ -2604,9 +2606,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-premature-no-snap-inconclusive'),
+          doc(userADb, 'personal_evaluations', `${recentForecastId}__rev0__30m`),
           baseEval({
-            id: 'adv-premature-no-snap-inconclusive',
+            id: `${recentForecastId}__rev0__30m`,
             forecastId: recentForecastId,
             releaseId: recentReleaseId,
             snapshotSource: 'shared',
@@ -2619,9 +2621,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertSucceeds(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-premature-valid-pending'),
+          doc(userADb, 'personal_evaluations', `${recentForecastId}__rev0__15m`),
           baseEval({
-            id: 'adv-premature-valid-pending',
+            id: `${recentForecastId}__rev0__15m`,
             forecastId: recentForecastId,
             releaseId: recentReleaseId,
             snapshotSource: 'shared',
@@ -2636,9 +2638,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // D) Snapshot validation even when usdReactionOutcome is 'pending' or 'inconclusive'
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-foreign-snap-pending'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__4h`),
           baseEval({
-            id: 'adv-foreign-snap-pending',
+            id: `${lockedForecastId}__rev0__4h`,
             snapshotSource: 'personal',
             snapshotId: userBSnapshotId,
             evaluationHorizon: '4h',
@@ -2649,9 +2651,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-foreign-snap-inconclusive'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__1h`),
           baseEval({
-            id: 'adv-foreign-snap-inconclusive',
+            id: `${lockedForecastId}__rev0__1h`,
             snapshotSource: 'personal',
             snapshotId: userBSnapshotId,
             evaluationHorizon: '1h',
@@ -2662,9 +2664,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-missing-snap-inconclusive'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__1h`),
           baseEval({
-            id: 'adv-missing-snap-inconclusive',
+            id: `${lockedForecastId}__rev0__1h`,
             snapshotSource: 'personal',
             snapshotId: `${USER_A_UID}__nonexistent_snap`,
             evaluationHorizon: '1h',
@@ -2675,9 +2677,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-mismatch-snap-inconclusive'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__1h`),
           baseEval({
-            id: 'adv-mismatch-snap-inconclusive',
+            id: `${lockedForecastId}__rev0__1h`,
             snapshotSource: 'shared',
             snapshotId: cpiSharedSnapId,
             evaluationHorizon: '1h',
@@ -2689,9 +2691,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       // Valid owned personal snapshot with null priceAt1h -> inconclusive succeeds
       await assertSucceeds(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-owned-partial-snap-inconclusive'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__1h`),
           baseEval({
-            id: 'adv-owned-partial-snap-inconclusive',
+            id: `${lockedForecastId}__rev0__1h`,
             snapshotSource: 'personal',
             snapshotId: PERSONAL_SNAPSHOT_A_ID,
             evaluationHorizon: '1h',
@@ -2701,7 +2703,7 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         ),
       );
 
-      // E) Worst-case 4h owned personal snapshot path (valid succeeds, fabricated pct & premature 4h blocked)
+      // E) Worst-case 4h owned personal snapshot path (fabricated pct & premature 4h blocked, valid succeeds)
       const full4hPersonalSnapId = `${USER_A_UID}__${RELEASE_ID}__EURUSD`;
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         await setDoc(doc(ctx.firestore(), 'personal_market_snapshots', full4hPersonalSnapId), {
@@ -2724,11 +2726,24 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
           updatedAt: fixedPast,
         });
       });
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__4h`),
+          baseEval({
+            id: `${lockedForecastId}__rev0__4h`,
+            snapshotSource: 'personal',
+            snapshotId: full4hPersonalSnapId,
+            evaluationHorizon: '4h',
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 2.0,
+          }),
+        ),
+      );
       await assertSucceeds(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-4h-personal-valid'),
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__4h`),
           baseEval({
-            id: 'adv-4h-personal-valid',
+            id: `${lockedForecastId}__rev0__4h`,
             snapshotSource: 'personal',
             snapshotId: full4hPersonalSnapId,
             evaluationHorizon: '4h',
@@ -2739,22 +2754,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(
         setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-4h-personal-bad-pct'),
+          doc(userADb, 'personal_evaluations', `${recentForecastId}__rev0__4h`),
           baseEval({
-            id: 'adv-4h-personal-bad-pct',
-            snapshotSource: 'personal',
-            snapshotId: full4hPersonalSnapId,
-            evaluationHorizon: '4h',
-            usdReactionOutcome: 'correct',
-            usdHorizonChangePct: 2.0,
-          }),
-        ),
-      );
-      await assertFails(
-        setDoc(
-          doc(userADb, 'personal_evaluations', 'adv-premature-4h-correct'),
-          baseEval({
-            id: 'adv-premature-4h-correct',
+            id: `${recentForecastId}__rev0__4h`,
             forecastId: recentForecastId,
             releaseId: recentReleaseId,
             snapshotSource: 'shared',
@@ -2762,6 +2764,205 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
             evaluationHorizon: '4h',
             usdReactionOutcome: 'correct',
             usdHorizonChangePct: 0.762,
+          }),
+        ),
+      );
+    });
+
+    it('enforces Priority 3 canonical evaluation IDs and official release revision integrity on /personal_evaluations', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
+      const fixedPast = Timestamp.fromDate(new Date('2026-11-05T12:00:00Z'));
+      const altForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-alt`;
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), 'pre_release_forecasts', altForecastId), {
+          id: altForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 210,
+          forecastRangeLow: 195,
+          forecastRangeHigh: 225,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Secondary forecast for ID mismatch testing.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+      });
+
+      const buildEval = (overrides: Record<string, unknown> = {}) => ({
+        id: `${lockedForecastId}__rev0__15m`,
+        ownerUid: USER_A_UID,
+        forecastId: lockedForecastId,
+        releaseId: RELEASE_ID,
+        snapshotSource: 'shared',
+        snapshotId: SHARED_SNAPSHOT_ID,
+        indicatorId: INDICATOR_ID,
+        evaluationHorizon: '15m',
+        economicOutcome: 'correct',
+        usdReactionOutcome: 'correct',
+        economicErrorAmount: 10,
+        usdHorizonChangePct: 0.355,
+        verificationTier: 'personal_unverified',
+        evaluationSource: 'client_browser',
+        evaluatedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        ...overrides,
+      });
+
+      // 1. Reject forged rev99 ID
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev99__15m`),
+          buildEval({ id: `${lockedForecastId}__rev99__15m` }),
+        ),
+      );
+
+      // 2. Reject arbitrary ID and leading-zero revision ID
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'arbitrary-eval-doc'),
+          buildEval({ id: 'arbitrary-eval-doc' }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev00__15m`),
+          buildEval({ id: `${lockedForecastId}__rev00__15m` }),
+        ),
+      );
+
+      // 3. Reject ID whose forecastId does not match record.forecastId
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${altForecastId}__rev0__15m`),
+          buildEval({
+            id: `${altForecastId}__rev0__15m`,
+            forecastId: lockedForecastId,
+          }),
+        ),
+      );
+
+      // 4. Reject ID whose horizon does not match record.evaluationHorizon
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__4h`),
+          buildEval({
+            id: `${lockedForecastId}__rev0__4h`,
+            evaluationHorizon: '15m',
+          }),
+        ),
+      );
+
+      // 5. Reject revision claiming rev1 before release is revised from rev0
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev1__15m`),
+          buildEval({ id: `${lockedForecastId}__rev1__15m` }),
+        ),
+      );
+
+      // 6. Legitimate rev0 across separate horizons succeeds, while duplicate competing rev0 15m fails
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`),
+          buildEval({
+            id: `${lockedForecastId}__rev0__15m`,
+            evaluationHorizon: '15m',
+            usdHorizonChangePct: 0.355,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__30m`),
+          buildEval({
+            id: `${lockedForecastId}__rev0__30m`,
+            evaluationHorizon: '30m',
+            usdHorizonChangePct: 0.432,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__15m`),
+          buildEval({
+            id: `${lockedForecastId}__rev0__15m`,
+            evaluationHorizon: '15m',
+            usdHorizonChangePct: 0.355,
+          }),
+        ),
+      );
+
+      // 7. After official release revision to rev1: stale rev0 (other horizon) and forged rev99 fail, while rev1 succeeds
+      const revPublishedAt = Timestamp.fromDate(new Date('2026-12-04T13:30:00Z'));
+      const revBatch = writeBatch(adminDb);
+      revBatch.update(doc(adminDb, 'economic_releases', RELEASE_ID), {
+        actualValue: 240,
+        revisedFromValue: 215,
+        revisionNumber: 1,
+        latestRevisionId: 'rev-1',
+        releaseStatus: 'revised',
+        sourcePublishedUtc: revPublishedAt,
+        collectedUtc: serverTimestamp(),
+        sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+        updatedAt: serverTimestamp(),
+      });
+      revBatch.set(doc(adminDb, 'economic_releases', RELEASE_ID, 'revisions', 'rev-1'), {
+        id: 'rev-1',
+        releaseId: RELEASE_ID,
+        indicatorId: INDICATOR_ID,
+        revisionNumber: 1,
+        previousValue: 215,
+        newValue: 240,
+        sourcePublishedUtc: revPublishedAt,
+        collectedUtc: serverTimestamp(),
+        sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+        revisionNote: 'Official revision to 240k.',
+        createdAt: serverTimestamp(),
+      });
+      await assertSucceeds(revBatch.commit());
+
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__1h`),
+          buildEval({
+            id: `${lockedForecastId}__rev0__1h`,
+            evaluationHorizon: '1h',
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 35,
+            usdHorizonChangePct: 0.317,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev99__15m`),
+          buildEval({
+            id: `${lockedForecastId}__rev99__15m`,
+            evaluationHorizon: '15m',
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 35,
+            usdHorizonChangePct: 0.355,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev1__15m`),
+          buildEval({
+            id: `${lockedForecastId}__rev1__15m`,
+            evaluationHorizon: '15m',
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 35,
+            usdHorizonChangePct: 0.355,
           }),
         ),
       );
