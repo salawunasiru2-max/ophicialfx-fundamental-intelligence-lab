@@ -2700,6 +2700,71 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
           }),
         ),
       );
+
+      // E) Worst-case 4h owned personal snapshot path (valid succeeds, fabricated pct & premature 4h blocked)
+      const full4hPersonalSnapId = `${USER_A_UID}__${RELEASE_ID}__EURUSD`;
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), 'personal_market_snapshots', full4hPersonalSnapId), {
+          id: full4hPersonalSnapId,
+          ownerUid: USER_A_UID,
+          releaseId: RELEASE_ID,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'EURUSD',
+          verificationStatus: 'personal_unverified',
+          sourceName: 'Researcher 4h Desk',
+          sourceUrl: 'https://example.org/eurusd-4h',
+          releaseTimestampUtc: releaseUtc,
+          collectedUtc: releaseUtc,
+          priceAtRelease: 1.08,
+          priceAt15m: 1.082,
+          priceAt30m: 1.084,
+          priceAt1h: 1.086,
+          priceAt4h: 1.0908,
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+        });
+      });
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-4h-personal-valid'),
+          baseEval({
+            id: 'adv-4h-personal-valid',
+            snapshotSource: 'personal',
+            snapshotId: full4hPersonalSnapId,
+            evaluationHorizon: '4h',
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 1.0,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-4h-personal-bad-pct'),
+          baseEval({
+            id: 'adv-4h-personal-bad-pct',
+            snapshotSource: 'personal',
+            snapshotId: full4hPersonalSnapId,
+            evaluationHorizon: '4h',
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 2.0,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-premature-4h-correct'),
+          baseEval({
+            id: 'adv-premature-4h-correct',
+            forecastId: recentForecastId,
+            releaseId: recentReleaseId,
+            snapshotSource: 'shared',
+            snapshotId: recentSnapshotId,
+            evaluationHorizon: '4h',
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 0.762,
+          }),
+        ),
+      );
     });
 
     it('enforces accuracy sum consistency, immutable scope fields on update, and admin-only verified summaries', async () => {
