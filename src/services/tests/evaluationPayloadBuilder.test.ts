@@ -629,6 +629,56 @@ describe('evaluationPayloadBuilder (Step E1-A)', () => {
         expect(bothInconclusive.data.payload.usdHorizonChangePct).toBeNull();
       }
     });
+
+    it('rejects invalid scoring parameters cleanly and floors backdated snapshot release timestamps to the official release timestamp', () => {
+      const negTolerance = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast(),
+        release: makePublishedRelease(),
+        snapshot: makeSharedSnapshot(),
+        evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60 * 1000,
+        economicPointTolerance: -0.5,
+      });
+      expect(negTolerance.ok).toBe(false);
+      if (!negTolerance.ok) {
+        expect(negTolerance.error.code).toBe('INVALID_SCORING_PARAMETER');
+      }
+
+      const nanDeadband = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast(),
+        release: makePublishedRelease(),
+        snapshot: makeSharedSnapshot(),
+        evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60 * 1000,
+        usdNeutralDeadbandPct: Number.NaN,
+      });
+      expect(nanDeadband.ok).toBe(false);
+      if (!nanDeadband.ok) {
+        expect(nanDeadband.error.code).toBe('INVALID_SCORING_PARAMETER');
+      }
+
+      // Snapshot with artificially backdated releaseTimestampUtcMs (2 hours earlier) cannot
+      // make a 15m horizon look elapsed only 5 minutes after official scheduledReleaseUtcMs.
+      const backdatedRes = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast(),
+        release: makePublishedRelease(),
+        snapshot: makePersonalSnapshot({
+          releaseTimestampUtcMs: RELEASE_UTC_MS - 2 * 60 * 60 * 1000,
+        }),
+        evaluationAsOfUtcMs: RELEASE_UTC_MS + 5 * 60 * 1000,
+      });
+      expect(backdatedRes.ok).toBe(true);
+      if (!backdatedRes.ok) return;
+      expect(backdatedRes.data.payload.usdReactionOutcome).toBe('pending');
+      expect(backdatedRes.data.payload.usdHorizonChangePct).toBeNull();
+    });
   });
 
   describe('3. Accuracy summary payload builders (personal & verified)', () => {

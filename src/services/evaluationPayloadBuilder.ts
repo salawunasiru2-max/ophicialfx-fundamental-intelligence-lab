@@ -171,7 +171,8 @@ export type EvaluationBuilderErrorCode =
   | 'INVALID_REVISION_NUMBER'
   | 'INVALID_VERIFICATION_TIER'
   | 'INVALID_INDICATOR_SCOPE'
-  | 'INVALID_SUMMARY_METRICS';
+  | 'INVALID_SUMMARY_METRICS'
+  | 'INVALID_SCORING_PARAMETER';
 
 export interface EvaluationBuilderError {
   code: EvaluationBuilderErrorCode;
@@ -1042,6 +1043,53 @@ export function buildEvaluationRecordCreatePayload(
     );
   }
 
+  if (
+    input.economicMode !== undefined &&
+    input.economicMode !== 'auto' &&
+    input.economicMode !== 'point' &&
+    input.economicMode !== 'range'
+  ) {
+    return fail(
+      'INVALID_SCORING_PARAMETER',
+      `Invalid economicMode "${String(input.economicMode)}". Expected auto, point, or range.`,
+    );
+  }
+
+  if (
+    input.economicPointTolerance !== undefined &&
+    (typeof input.economicPointTolerance !== 'number' ||
+      !Number.isFinite(input.economicPointTolerance) ||
+      input.economicPointTolerance < 0)
+  ) {
+    return fail(
+      'INVALID_SCORING_PARAMETER',
+      `economicPointTolerance must be a finite non-negative number, received "${String(input.economicPointTolerance)}".`,
+    );
+  }
+
+  if (
+    input.usdNeutralDeadbandPct !== undefined &&
+    (typeof input.usdNeutralDeadbandPct !== 'number' ||
+      !Number.isFinite(input.usdNeutralDeadbandPct) ||
+      input.usdNeutralDeadbandPct < 0)
+  ) {
+    return fail(
+      'INVALID_SCORING_PARAMETER',
+      `usdNeutralDeadbandPct must be a finite non-negative number, received "${String(input.usdNeutralDeadbandPct)}".`,
+    );
+  }
+
+  if (
+    input.usdQuoteConvention !== undefined &&
+    input.usdQuoteConvention !== 'usd_strengthens_with_price' &&
+    input.usdQuoteConvention !== 'usd_weakens_with_price'
+  ) {
+    return fail(
+      'INVALID_SCORING_PARAMETER',
+      `Invalid usdQuoteConvention "${String(input.usdQuoteConvention)}".`,
+    );
+  }
+
   let resolvedSnapshotSource: EvaluationSnapshotSource;
   if (snapshot !== null) {
     resolvedSnapshotSource =
@@ -1175,6 +1223,26 @@ export function buildEvaluationRecordCreatePayload(
   let persistedUsdHorizonChangePct: number | null;
 
   if (snapshot !== null) {
+    if (
+      typeof snapshot.releaseTimestampUtcMs !== 'number' ||
+      !Number.isFinite(snapshot.releaseTimestampUtcMs)
+    ) {
+      return fail(
+        'INVALID_TIMESTAMP',
+        'snapshot.releaseTimestampUtcMs must be a finite UTC millisecond timestamp.',
+      );
+    }
+
+    const releaseFloorUtcMs =
+      release.revisionNumber === 0 &&
+      typeof release.sourcePublishedUtcMs === 'number' &&
+      Number.isFinite(release.sourcePublishedUtcMs)
+        ? Math.max(release.scheduledReleaseUtcMs, release.sourcePublishedUtcMs)
+        : release.scheduledReleaseUtcMs;
+    const effectiveSnapshotReleaseUtcMs = Number.isFinite(releaseFloorUtcMs)
+      ? Math.max(snapshot.releaseTimestampUtcMs, releaseFloorUtcMs)
+      : snapshot.releaseTimestampUtcMs;
+
     const prices = extractSnapshotPriceForHorizon(snapshot, input.horizon);
     usdReactionScore = scoreUsdMarketReaction(
       {
@@ -1182,7 +1250,7 @@ export function buildEvaluationRecordCreatePayload(
         usdDirectionPrediction: forecast.usdDirectionPrediction,
         pairSymbol: snapshot.pairSymbol,
         horizon: input.horizon,
-        releaseTimestampUtcMs: snapshot.releaseTimestampUtcMs,
+        releaseTimestampUtcMs: effectiveSnapshotReleaseUtcMs,
         evaluationAsOfUtcMs: input.evaluationAsOfUtcMs,
         priceAtRelease: prices.priceAtRelease,
         priceAtHorizon: prices.priceAtHorizon,

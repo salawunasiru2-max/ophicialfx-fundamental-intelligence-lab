@@ -1324,6 +1324,27 @@ async function evaluateAndPersistInternal(params: {
     );
   }
 
+  const currentNowMs = Date.now();
+  if (params.mode === 'personal' && params.evaluationAsOfUtcMs !== undefined) {
+    if (
+      typeof params.evaluationAsOfUtcMs !== 'number' ||
+      !Number.isFinite(params.evaluationAsOfUtcMs)
+    ) {
+      return evalFailure(
+        'validation_error',
+        'evaluationAsOfUtcMs must be a finite UTC millisecond timestamp.',
+        null,
+      );
+    }
+    if (params.evaluationAsOfUtcMs > currentNowMs) {
+      return evalFailure(
+        'validation_error',
+        'Personal evaluation cannot accept a future evaluationAsOfUtcMs beyond current time; horizon elapsed checks require real elapsed time.',
+        null,
+      );
+    }
+  }
+
   const services = getFirebaseServices();
   if (!services) {
     return evalFailure(
@@ -1524,7 +1545,11 @@ async function evaluateAndPersistInternal(params: {
     return classifyFirestoreEvalError(error, null);
   }
 
-  const effectiveAsOfUtcMs = params.evaluationAsOfUtcMs ?? Date.now();
+  const evalClockNowMs = Date.now();
+  const effectiveAsOfUtcMs =
+    params.mode === 'personal'
+      ? Math.min(params.evaluationAsOfUtcMs ?? evalClockNowMs, evalClockNowMs)
+      : (params.evaluationAsOfUtcMs ?? evalClockNowMs);
   const resolvedSourceParam: EvaluationSnapshotSource | undefined =
     params.mode === 'admin_verified'
       ? 'shared'

@@ -1332,4 +1332,117 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       'getDocFromServer:shared_market_snapshots/usd-nfp__2099-01__DXY',
     ]);
   });
+
+  it('rejects future caller-supplied evaluationAsOfUtcMs, invalid scoring parameters, and prevents backdated snapshots from bypassing horizon timing', async () => {
+    setResearcherUser('researcher_a', true);
+    vi.clearAllMocks();
+
+    // 1. Direct call attempting to pass a future evaluationAsOfUtcMs is rejected immediately
+    const futureAsOfAttempt = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '4h',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: Date.now() + 5 * 3_600_000,
+      confirmWrite: true,
+    });
+    expect(futureAsOfAttempt.ok).toBe(false);
+    if (!futureAsOfAttempt.ok) {
+      expect(futureAsOfAttempt.committed).toBe(false);
+      expect(futureAsOfAttempt.reason).toBe('validation_error');
+    }
+    expect(mockSetDoc).not.toHaveBeenCalled();
+
+    // 2. Invalid negative tolerance is rejected with validation_error instead of throwing
+    const badToleranceAttempt = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-nfp__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      economicPointTolerance: -1,
+      confirmWrite: true,
+    });
+    expect(badToleranceAttempt.ok).toBe(false);
+    if (!badToleranceAttempt.ok) {
+      expect(badToleranceAttempt.reason).toBe('validation_error');
+    }
+    expect(mockSetDoc).not.toHaveBeenCalled();
+
+    // 3. Backdated personal snapshot cannot claim 4h elapsed before release scheduled time + 4h
+    const liveReleaseMs = Date.now() - 10 * 60_000; // released 10 minutes ago
+    const liveReleaseId = 'usd-nfp__2026-12-live';
+    const liveForecastId = 'researcher_a__usd-nfp__2026-12-live';
+    const backdatedPersonalSnapId = 'researcher_a__usd-nfp__2026-12-live__EURUSD';
+    docs.set(`economic_releases/${liveReleaseId}`, {
+      id: liveReleaseId,
+      indicatorId: 'usd-nfp',
+      indicatorCode: 'NFP',
+      referencePeriod: '2026-12-live',
+      scheduledReleaseUtc: MockTimestamp.fromMillis(liveReleaseMs),
+      sourcePublishedUtc: MockTimestamp.fromMillis(liveReleaseMs),
+      collectedUtc: MockTimestamp.fromMillis(liveReleaseMs + 5_000),
+      actualValue: 220,
+      revisedFromValue: null,
+      revisionNumber: 0,
+      latestRevisionId: null,
+      unitLabel: 'Thousands',
+      releaseStatus: 'released',
+      sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+      createdAt: MockTimestamp.fromMillis(liveReleaseMs - 86_400_000),
+      updatedAt: MockTimestamp.fromMillis(liveReleaseMs + 5_000),
+    });
+    docs.set(`pre_release_forecasts/${liveForecastId}`, {
+      id: liveForecastId,
+      ownerUid: 'researcher_a',
+      indicatorId: 'usd-nfp',
+      releaseId: liveReleaseId,
+      referencePeriod: '2026-12-live',
+      forecastValue: 210,
+      forecastRangeLow: 195,
+      forecastRangeHigh: 225,
+      economicBias: 'above_consensus',
+      usdDirectionPrediction: 'bullish',
+      usdPairScope: 'EURUSD',
+      confidenceNote: 'Live release test.',
+      lockState: 'locked',
+      createdAt: MockTimestamp.fromMillis(liveReleaseMs - 60_000),
+      updatedAt: MockTimestamp.fromMillis(liveReleaseMs - 30_000),
+      lockedAt: MockTimestamp.fromMillis(liveReleaseMs - 30_000),
+    });
+    docs.set(`personal_market_snapshots/${backdatedPersonalSnapId}`, {
+      id: backdatedPersonalSnapId,
+      ownerUid: 'researcher_a',
+      releaseId: liveReleaseId,
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'EURUSD',
+      verificationStatus: 'personal_unverified',
+      sourceName: 'Manual Feed',
+      sourceUrl: 'https://example.org/eurusd-live',
+      releaseTimestampUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS), // artificially backdated
+      collectedUtc: MockTimestamp.fromMillis(liveReleaseMs),
+      priceAtRelease: 1.08,
+      priceAt15m: 1.07,
+      priceAt30m: 1.07,
+      priceAt1h: 1.07,
+      priceAt4h: 1.07,
+      createdAt: MockTimestamp.fromMillis(liveReleaseMs),
+      updatedAt: MockTimestamp.fromMillis(liveReleaseMs),
+    });
+
+    const backdatedRes = await evaluateAndPersistPersonalForecast({
+      forecastId: liveForecastId,
+      releaseId: liveReleaseId,
+      horizon: '4h',
+      snapshotSource: 'personal',
+      snapshotId: backdatedPersonalSnapId,
+      confirmWrite: true,
+    });
+    expect(backdatedRes.ok).toBe(true);
+    if (!backdatedRes.ok) return;
+    expect(backdatedRes.document.usdReactionOutcome).toBe('pending');
+    expect(backdatedRes.document.usdHorizonChangePct).toBeNull();
+  });
 });

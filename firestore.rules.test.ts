@@ -2063,6 +2063,645 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
     });
 
+    it('hardens /personal_evaluations against fabricated economic/USD outcomes, calculation mismatches, premature horizons, and invalid snapshots on pending/inconclusive records', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const fixedPast = Timestamp.fromDate(new Date('2026-11-05T12:00:00Z'));
+      const releaseUtc = Timestamp.fromDate(new Date('2026-11-06T13:30:00Z'));
+      const recentReleaseUtc = Timestamp.fromMillis(Date.now() - 5 * 60_000); // 5m ago (< 15m horizon)
+
+      const pointExactForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-point-exact`;
+      const halfRangeForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-half-range`;
+      const invertedRangeForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-inv-range`;
+      const flatBullishForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-flat-bull`;
+      const flatNeutralForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-flat-neut`;
+      const flatSnapshotId = `${RELEASE_ID}__USDCAD`;
+      const cpiSharedSnapId = `usd-cpi-core__2026-11__DXY`;
+      const cpiReleaseId = `usd-cpi-core__2026-11`;
+      const userBSnapshotId = `${USER_B_UID}__${RELEASE_ID}__USDJPY`;
+      const recentReleaseId = `${INDICATOR_ID}__2026-12-recent`;
+      const recentForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-12-recent`;
+      const recentSnapshotId = `${recentReleaseId}__DXY`;
+      const backdatedSnapshotId = `${USER_A_UID}__${recentReleaseId}__EURUSD`;
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+
+        await setDoc(doc(db, 'pre_release_forecasts', pointExactForecastId), {
+          id: pointExactForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 215,
+          forecastRangeLow: null,
+          forecastRangeHigh: null,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Exact point match test.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'pre_release_forecasts', halfRangeForecastId), {
+          id: halfRangeForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 205,
+          forecastRangeLow: 190,
+          forecastRangeHigh: null,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Half-range forecast.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'pre_release_forecasts', invertedRangeForecastId), {
+          id: invertedRangeForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 205,
+          forecastRangeLow: 230,
+          forecastRangeHigh: 190,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Inverted-range forecast.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'pre_release_forecasts', flatBullishForecastId), {
+          id: flatBullishForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 205,
+          forecastRangeLow: 185,
+          forecastRangeHigh: 225,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'USDCAD',
+          confidenceNote: 'Bullish forecast against flat move.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'pre_release_forecasts', flatNeutralForecastId), {
+          id: flatNeutralForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 205,
+          forecastRangeLow: 185,
+          forecastRangeHigh: 225,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'neutral',
+          usdPairScope: 'USDCAD',
+          confidenceNote: 'Neutral forecast against flat move.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'shared_market_snapshots', flatSnapshotId), {
+          id: flatSnapshotId,
+          ownerUid: null,
+          releaseId: RELEASE_ID,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'USDCAD',
+          verificationStatus: 'admin_verified',
+          sourceName: 'Verified Reference Feed',
+          sourceUrl: 'https://example.org/usdcad-2026-11',
+          releaseTimestampUtc: releaseUtc,
+          collectedUtc: releaseUtc,
+          priceAtRelease: 1.39,
+          priceAt15m: 1.39,
+          priceAt30m: 1.39,
+          priceAt1h: 1.39,
+          priceAt4h: 1.39,
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'economic_releases', cpiReleaseId), {
+          id: cpiReleaseId,
+          indicatorId: INDICATOR_CPI_ID,
+          indicatorCode: 'CPI-CORE',
+          referencePeriod: '2026-11',
+          scheduledReleaseUtc: releaseUtc,
+          sourcePublishedUtc: releaseUtc,
+          collectedUtc: releaseUtc,
+          actualValue: 0.3,
+          revisedFromValue: null,
+          revisionNumber: 0,
+          latestRevisionId: null,
+          unitLabel: '% Change (MoM)',
+          releaseStatus: 'released',
+          sourceUrl: 'https://www.bls.gov/news.release/cpi.nr0.htm',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'shared_market_snapshots', cpiSharedSnapId), {
+          id: cpiSharedSnapId,
+          ownerUid: null,
+          releaseId: cpiReleaseId,
+          indicatorId: INDICATOR_CPI_ID,
+          pairSymbol: 'DXY',
+          verificationStatus: 'admin_verified',
+          sourceName: 'Verified Reference Feed',
+          sourceUrl: 'https://example.org/dxy-cpi-core',
+          releaseTimestampUtc: releaseUtc,
+          collectedUtc: releaseUtc,
+          priceAtRelease: 104.25,
+          priceAt15m: 104.62,
+          priceAt30m: null,
+          priceAt1h: null,
+          priceAt4h: null,
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'personal_market_snapshots', userBSnapshotId), {
+          id: userBSnapshotId,
+          ownerUid: USER_B_UID,
+          releaseId: RELEASE_ID,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'USDJPY',
+          verificationStatus: 'personal_unverified',
+          sourceName: 'User B Feed',
+          sourceUrl: 'https://example.org/userb-usdjpy',
+          releaseTimestampUtc: releaseUtc,
+          collectedUtc: releaseUtc,
+          priceAtRelease: 152.4,
+          priceAt15m: null,
+          priceAt30m: null,
+          priceAt1h: null,
+          priceAt4h: null,
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'economic_releases', recentReleaseId), {
+          id: recentReleaseId,
+          indicatorId: INDICATOR_ID,
+          indicatorCode: 'NFP',
+          referencePeriod: '2026-12-recent',
+          scheduledReleaseUtc: recentReleaseUtc,
+          sourcePublishedUtc: recentReleaseUtc,
+          collectedUtc: recentReleaseUtc,
+          actualValue: 220,
+          revisedFromValue: null,
+          revisionNumber: 0,
+          latestRevisionId: null,
+          unitLabel: 'Thousands of Jobs (MoM)',
+          releaseStatus: 'released',
+          sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'pre_release_forecasts', recentForecastId), {
+          id: recentForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: recentReleaseId,
+          referencePeriod: '2026-12-recent',
+          forecastValue: 210,
+          forecastRangeLow: 195,
+          forecastRangeHigh: 225,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Recent release premature horizon check.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'shared_market_snapshots', recentSnapshotId), {
+          id: recentSnapshotId,
+          ownerUid: null,
+          releaseId: recentReleaseId,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'DXY',
+          verificationStatus: 'admin_verified',
+          sourceName: 'Verified Reference Feed',
+          sourceUrl: 'https://example.org/dxy-recent',
+          releaseTimestampUtc: recentReleaseUtc,
+          collectedUtc: recentReleaseUtc,
+          priceAtRelease: 105.0,
+          priceAt15m: 105.5,
+          priceAt30m: 105.6,
+          priceAt1h: 105.7,
+          priceAt4h: 105.8,
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'personal_market_snapshots', backdatedSnapshotId), {
+          id: backdatedSnapshotId,
+          ownerUid: USER_A_UID,
+          releaseId: recentReleaseId,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'EURUSD',
+          verificationStatus: 'personal_unverified',
+          sourceName: 'Backdated Attempt Log',
+          sourceUrl: 'https://example.org/backdated-eurusd',
+          releaseTimestampUtc: releaseUtc, // artificially backdated before recentReleaseUtc
+          collectedUtc: releaseUtc,
+          priceAtRelease: 1.08,
+          priceAt15m: 1.07,
+          priceAt30m: null,
+          priceAt1h: null,
+          priceAt4h: null,
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+        });
+      });
+
+      const baseEval = (overrides: Record<string, unknown> = {}) => ({
+        id: 'adv-eval',
+        ownerUid: USER_A_UID,
+        forecastId: lockedForecastId,
+        releaseId: RELEASE_ID,
+        snapshotSource: 'shared',
+        snapshotId: SHARED_SNAPSHOT_ID,
+        indicatorId: INDICATOR_ID,
+        evaluationHorizon: '15m',
+        economicOutcome: 'correct',
+        usdReactionOutcome: 'correct',
+        economicErrorAmount: 10,
+        usdHorizonChangePct: 0.355,
+        verificationTier: 'personal_unverified',
+        evaluationSource: 'client_browser',
+        evaluatedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        ...overrides,
+      });
+
+      // A) Economic forecast validation
+      // 1. Fabricated economicErrorAmount (99 instead of 215 - 205 = 10)
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-bad-econ-error'),
+          baseEval({ id: 'adv-bad-econ-error', economicErrorAmount: 99 }),
+        ),
+      );
+
+      // 2. In-range forecast (215 in [185, 225]) falsely marked 'incorrect'
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-range-false-incorrect'),
+          baseEval({ id: 'adv-range-false-incorrect', economicOutcome: 'incorrect' }),
+        ),
+      );
+
+      // 3. Out-of-range forecast (180..210 vs actual 215) falsely marked 'correct'
+      const tightRangeForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-tight`;
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), 'pre_release_forecasts', tightRangeForecastId), {
+          id: tightRangeForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 205,
+          forecastRangeLow: 180,
+          forecastRangeHigh: 210,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Tight range below actual.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+      });
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-range-false-correct'),
+          baseEval({
+            id: 'adv-range-false-correct',
+            forecastId: tightRangeForecastId,
+            economicOutcome: 'correct',
+          }),
+        ),
+      );
+
+      // 4. Half-range and inverted-range forecasts cannot claim 'correct' or 'incorrect'; must be 'inconclusive'
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-half-range-scored'),
+          baseEval({
+            id: 'adv-half-range-scored',
+            forecastId: halfRangeForecastId,
+            economicOutcome: 'correct',
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-inv-range-scored'),
+          baseEval({
+            id: 'adv-inv-range-scored',
+            forecastId: invertedRangeForecastId,
+            economicOutcome: 'incorrect',
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-half-range-inconclusive'),
+          baseEval({
+            id: 'adv-half-range-inconclusive',
+            forecastId: halfRangeForecastId,
+            economicOutcome: 'inconclusive',
+            economicErrorAmount: 10,
+          }),
+        ),
+      );
+
+      // 5. Point forecast exact match (215 == 215) cannot be marked 'incorrect'
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-point-exact-incorrect'),
+          baseEval({
+            id: 'adv-point-exact-incorrect',
+            forecastId: pointExactForecastId,
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 0,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-point-exact-correct'),
+          baseEval({
+            id: 'adv-point-exact-correct',
+            forecastId: pointExactForecastId,
+            economicOutcome: 'correct',
+            economicErrorAmount: 0,
+          }),
+        ),
+      );
+
+      // 6. Released indicator cannot claim economicOutcome 'pending' or 'inconclusive' (when scorable)
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-released-as-pending'),
+          baseEval({
+            id: 'adv-released-as-pending',
+            economicOutcome: 'pending',
+            economicErrorAmount: null,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-released-as-inconclusive'),
+          baseEval({
+            id: 'adv-released-as-inconclusive',
+            economicOutcome: 'inconclusive',
+            economicErrorAmount: null,
+          }),
+        ),
+      );
+
+      // 7. Scheduled release can be 'pending' with null error, cannot be 'correct'/'incorrect'
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-scheduled-pending'),
+          baseEval({
+            id: 'adv-scheduled-pending',
+            forecastId: lockedForecastMissingReleaseId,
+            releaseId: RELEASE_MISSING_ACTUAL_ID,
+            snapshotId: null,
+            economicOutcome: 'pending',
+            usdReactionOutcome: 'pending',
+            economicErrorAmount: null,
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+
+      // B) USD reaction validation
+      // 1. Fabricated usdHorizonChangePct (2.5 or -0.355 instead of +0.355)
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-bad-usd-pct'),
+          baseEval({ id: 'adv-bad-usd-pct', usdHorizonChangePct: 2.5 }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-flipped-usd-pct'),
+          baseEval({ id: 'adv-flipped-usd-pct', usdHorizonChangePct: -0.355 }),
+        ),
+      );
+
+      // 2. Flat move (1.39 -> 1.39): bullish cannot claim 'correct'; neutral cannot claim 'incorrect'
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-flat-bullish-correct'),
+          baseEval({
+            id: 'adv-flat-bullish-correct',
+            forecastId: flatBullishForecastId,
+            snapshotId: flatSnapshotId,
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 0,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-flat-bullish-incorrect'),
+          baseEval({
+            id: 'adv-flat-bullish-incorrect',
+            forecastId: flatBullishForecastId,
+            snapshotId: flatSnapshotId,
+            usdReactionOutcome: 'incorrect',
+            usdHorizonChangePct: 0,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-flat-neutral-incorrect'),
+          baseEval({
+            id: 'adv-flat-neutral-incorrect',
+            forecastId: flatNeutralForecastId,
+            snapshotId: flatSnapshotId,
+            usdReactionOutcome: 'incorrect',
+            usdHorizonChangePct: 0,
+          }),
+        ),
+      );
+
+      // 3. Cannot claim 'inconclusive' when known pair has valid release & horizon prices
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-dodge-usd-inconclusive'),
+          baseEval({
+            id: 'adv-dodge-usd-inconclusive',
+            usdReactionOutcome: 'inconclusive',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+
+      // C) Horizon timing against request.time (recentReleaseUtc = now - 5m)
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-premature-15m-correct'),
+          baseEval({
+            id: 'adv-premature-15m-correct',
+            forecastId: recentForecastId,
+            releaseId: recentReleaseId,
+            snapshotSource: 'shared',
+            snapshotId: recentSnapshotId,
+            evaluationHorizon: '15m',
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 0.476,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-premature-backdated-snap'),
+          baseEval({
+            id: 'adv-premature-backdated-snap',
+            forecastId: recentForecastId,
+            releaseId: recentReleaseId,
+            snapshotSource: 'personal',
+            snapshotId: backdatedSnapshotId,
+            evaluationHorizon: '15m',
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: -0.926,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-premature-no-snap-inconclusive'),
+          baseEval({
+            id: 'adv-premature-no-snap-inconclusive',
+            forecastId: recentForecastId,
+            releaseId: recentReleaseId,
+            snapshotSource: 'shared',
+            snapshotId: null,
+            evaluationHorizon: '30m',
+            usdReactionOutcome: 'inconclusive',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-premature-valid-pending'),
+          baseEval({
+            id: 'adv-premature-valid-pending',
+            forecastId: recentForecastId,
+            releaseId: recentReleaseId,
+            snapshotSource: 'shared',
+            snapshotId: recentSnapshotId,
+            evaluationHorizon: '15m',
+            usdReactionOutcome: 'pending',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+
+      // D) Snapshot validation even when usdReactionOutcome is 'pending' or 'inconclusive'
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-foreign-snap-pending'),
+          baseEval({
+            id: 'adv-foreign-snap-pending',
+            snapshotSource: 'personal',
+            snapshotId: userBSnapshotId,
+            evaluationHorizon: '4h',
+            usdReactionOutcome: 'pending',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-foreign-snap-inconclusive'),
+          baseEval({
+            id: 'adv-foreign-snap-inconclusive',
+            snapshotSource: 'personal',
+            snapshotId: userBSnapshotId,
+            evaluationHorizon: '1h',
+            usdReactionOutcome: 'inconclusive',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-missing-snap-inconclusive'),
+          baseEval({
+            id: 'adv-missing-snap-inconclusive',
+            snapshotSource: 'personal',
+            snapshotId: `${USER_A_UID}__nonexistent_snap`,
+            evaluationHorizon: '1h',
+            usdReactionOutcome: 'inconclusive',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-mismatch-snap-inconclusive'),
+          baseEval({
+            id: 'adv-mismatch-snap-inconclusive',
+            snapshotSource: 'shared',
+            snapshotId: cpiSharedSnapId,
+            evaluationHorizon: '1h',
+            usdReactionOutcome: 'inconclusive',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      // Valid owned personal snapshot with null priceAt1h -> inconclusive succeeds
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', 'adv-owned-partial-snap-inconclusive'),
+          baseEval({
+            id: 'adv-owned-partial-snap-inconclusive',
+            snapshotSource: 'personal',
+            snapshotId: PERSONAL_SNAPSHOT_A_ID,
+            evaluationHorizon: '1h',
+            usdReactionOutcome: 'inconclusive',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+    });
+
     it('enforces accuracy sum consistency, immutable scope fields on update, and admin-only verified summaries', async () => {
       const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
       const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();

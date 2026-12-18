@@ -308,6 +308,229 @@ service cloud.firestore {
         );
     }
 
+    function isTimestampHorizonElapsed(anchorTs, horizon) {
+      return anchorTs is timestamp
+        && (
+          (horizon == '15m' && request.time >= anchorTs + duration.value(15, 'm'))
+          || (horizon == '30m' && request.time >= anchorTs + duration.value(30, 'm'))
+          || (horizon == '1h' && request.time >= anchorTs + duration.value(1, 'h'))
+          || (horizon == '4h' && request.time >= anchorTs + duration.value(4, 'h'))
+        );
+    }
+
+    function isReleaseAnchorHorizonElapsed(releaseData, horizon) {
+      return (
+        releaseData.sourcePublishedUtc != null
+        && isTimestampHorizonElapsed(releaseData.sourcePublishedUtc, horizon)
+      ) || (
+        releaseData.sourcePublishedUtc == null
+        && isTimestampHorizonElapsed(releaseData.scheduledReleaseUtc, horizon)
+      );
+    }
+
+    function isReleaseScheduledHorizonElapsed(releaseData, horizon) {
+      return isTimestampHorizonElapsed(releaseData.scheduledReleaseUtc, horizon)
+        && (
+          releaseData.revisionNumber > 0
+          || releaseData.sourcePublishedUtc == null
+          || isTimestampHorizonElapsed(releaseData.sourcePublishedUtc, horizon)
+        );
+    }
+
+    // Economic rules preserve unpersisted caller-selected pointTolerance (>= 0) on point-only
+    // forecasts when actual != forecast, while enforcing exact error math, range outcomes,
+    // exact point matches, half/inverted-range rejection, and release status consistency.
+    function hasValidPersonalEconomicEvaluation(evalData, forecastData, releaseData) {
+      return (
+        evalData.economicOutcome == 'pending'
+        && releaseData.releaseStatus == 'scheduled'
+        && releaseData.actualValue == null
+        && evalData.economicErrorAmount == null
+      ) || (
+        evalData.economicOutcome == 'inconclusive'
+        && (
+          forecastData.forecastValue == null
+          || releaseData.actualValue == null
+          || releaseData.releaseStatus == 'missing'
+          || (forecastData.forecastRangeLow == null) != (forecastData.forecastRangeHigh == null)
+          || (
+            forecastData.forecastRangeLow != null
+            && forecastData.forecastRangeHigh != null
+            && forecastData.forecastRangeLow > forecastData.forecastRangeHigh
+          )
+        )
+        && (
+          (
+            (forecastData.forecastValue == null || releaseData.actualValue == null || releaseData.releaseStatus in ['scheduled', 'missing'])
+            && evalData.economicErrorAmount == null
+          )
+          || (
+            forecastData.forecastValue is number
+            && releaseData.actualValue is number
+            && releaseData.releaseStatus in ['released', 'revised']
+            && (
+              (forecastData.forecastRangeLow == null) != (forecastData.forecastRangeHigh == null)
+              || (
+                forecastData.forecastRangeLow != null
+                && forecastData.forecastRangeHigh != null
+                && forecastData.forecastRangeLow > forecastData.forecastRangeHigh
+              )
+            )
+            && evalData.economicErrorAmount is number
+            && evalData.economicErrorAmount >= (releaseData.actualValue - forecastData.forecastValue) - 0.000001
+            && evalData.economicErrorAmount <= (releaseData.actualValue - forecastData.forecastValue) + 0.000001
+          )
+        )
+      ) || (
+        evalData.economicOutcome in ['correct', 'incorrect']
+        && releaseData.releaseStatus in ['released', 'revised']
+        && releaseData.actualValue is number
+        && forecastData.forecastValue is number
+        && evalData.economicErrorAmount is number
+        && evalData.economicErrorAmount >= (releaseData.actualValue - forecastData.forecastValue) - 0.000001
+        && evalData.economicErrorAmount <= (releaseData.actualValue - forecastData.forecastValue) + 0.000001
+        && (
+          (
+            forecastData.forecastRangeLow != null
+            && forecastData.forecastRangeHigh != null
+            && forecastData.forecastRangeLow <= forecastData.forecastRangeHigh
+            && (
+              (
+                evalData.economicOutcome == 'correct'
+                && releaseData.actualValue >= forecastData.forecastRangeLow
+                && releaseData.actualValue <= forecastData.forecastRangeHigh
+              )
+              || (
+                evalData.economicOutcome == 'incorrect'
+                && (
+                  releaseData.actualValue < forecastData.forecastRangeLow
+                  || releaseData.actualValue > forecastData.forecastRangeHigh
+                )
+              )
+            )
+          )
+          || (
+            forecastData.forecastRangeLow == null
+            && forecastData.forecastRangeHigh == null
+            && (
+              evalData.economicOutcome == 'correct'
+              || !(
+                releaseData.actualValue >= forecastData.forecastValue - 0.000001
+                && releaseData.actualValue <= forecastData.forecastValue + 0.000001
+              )
+            )
+          )
+        )
+      );
+    }
+
+    function isKnownUsdReactionPair(pairSymbol) {
+      return pairSymbol in [
+        'DXY', 'USDJPY', 'USDCAD', 'USDCHF', 'USDMXN', 'USDSGD',
+        'USDNOK', 'USDSEK', 'USDTRY', 'USDZAR', 'EURUSD', 'GBPUSD',
+        'AUDUSD', 'NZDUSD'
+      ];
+    }
+
+    function hasValidUsdPriceChangeScore(evalData, forecastData, priceAtRelease, priceAtHorizon) {
+      return priceAtRelease is number
+        && priceAtRelease > 0
+        && priceAtHorizon is number
+        && priceAtHorizon > 0
+        && evalData.usdHorizonChangePct is number
+        && evalData.usdHorizonChangePct >= (((priceAtHorizon - priceAtRelease) / priceAtRelease) * 100.0) - 0.001
+        && evalData.usdHorizonChangePct <= (((priceAtHorizon - priceAtRelease) / priceAtRelease) * 100.0) + 0.001
+        && (
+          priceAtHorizon != priceAtRelease
+          || (
+            (forecastData.usdDirectionPrediction == 'neutral' && evalData.usdReactionOutcome == 'correct')
+            || (forecastData.usdDirectionPrediction != 'neutral' && evalData.usdReactionOutcome == 'incorrect')
+          )
+        );
+    }
+
+    function hasValidSnapshotInconclusivePrices(evalData, snapData, priceAtHorizon) {
+      return !(
+        evalData.usdReactionOutcome == 'inconclusive'
+        && isKnownUsdReactionPair(snapData.pairSymbol)
+        && snapData.priceAtRelease is number
+        && snapData.priceAtRelease > 0
+        && priceAtHorizon is number
+        && priceAtHorizon > 0
+      );
+    }
+
+    function hasValidPersonalSnapshotHorizonEvaluation(evalData, forecastData, releaseData, snapData) {
+      return hasValidSnapshotHorizon(evalData, snapData)
+        && (
+          (
+            !(evalData.usdReactionOutcome in ['correct', 'incorrect'])
+            && evalData.usdHorizonChangePct == null
+            && (
+              evalData.usdReactionOutcome == 'pending'
+              || (
+                isTimestampHorizonElapsed(snapData.releaseTimestampUtc, evalData.evaluationHorizon)
+                && isReleaseScheduledHorizonElapsed(releaseData, evalData.evaluationHorizon)
+                && (
+                  (evalData.evaluationHorizon == '15m' && hasValidSnapshotInconclusivePrices(evalData, snapData, snapData.priceAt15m))
+                  || (evalData.evaluationHorizon == '30m' && hasValidSnapshotInconclusivePrices(evalData, snapData, snapData.priceAt30m))
+                  || (evalData.evaluationHorizon == '1h' && hasValidSnapshotInconclusivePrices(evalData, snapData, snapData.priceAt1h))
+                  || (evalData.evaluationHorizon == '4h' && hasValidSnapshotInconclusivePrices(evalData, snapData, snapData.priceAt4h))
+                )
+              )
+            )
+          )
+          || (
+            evalData.usdReactionOutcome in ['correct', 'incorrect']
+            && isTimestampHorizonElapsed(snapData.releaseTimestampUtc, evalData.evaluationHorizon)
+            && isReleaseScheduledHorizonElapsed(releaseData, evalData.evaluationHorizon)
+            && (
+              (evalData.evaluationHorizon == '15m' && hasValidUsdPriceChangeScore(evalData, forecastData, snapData.priceAtRelease, snapData.priceAt15m))
+              || (evalData.evaluationHorizon == '30m' && hasValidUsdPriceChangeScore(evalData, forecastData, snapData.priceAtRelease, snapData.priceAt30m))
+              || (evalData.evaluationHorizon == '1h' && hasValidUsdPriceChangeScore(evalData, forecastData, snapData.priceAtRelease, snapData.priceAt1h))
+              || (evalData.evaluationHorizon == '4h' && hasValidUsdPriceChangeScore(evalData, forecastData, snapData.priceAtRelease, snapData.priceAt4h))
+            )
+          )
+        );
+    }
+
+    function hasValidPersonalUsdReaction(evalData, forecastData, releaseData) {
+      return (
+        evalData.snapshotId == null
+        && evalData.usdReactionOutcome in ['pending', 'inconclusive']
+        && evalData.usdHorizonChangePct == null
+        && (
+          evalData.usdReactionOutcome == 'pending'
+          || isReleaseAnchorHorizonElapsed(releaseData, evalData.evaluationHorizon)
+        )
+      ) || (
+        evalData.snapshotId != null
+        && (
+          (
+            evalData.snapshotSource == 'shared'
+            && exists(/databases/$(database)/documents/shared_market_snapshots/$(evalData.snapshotId))
+            && hasValidPersonalSnapshotHorizonEvaluation(
+              evalData,
+              forecastData,
+              releaseData,
+              get(/databases/$(database)/documents/shared_market_snapshots/$(evalData.snapshotId)).data
+            )
+          )
+          || (
+            evalData.snapshotSource == 'personal'
+            && exists(/databases/$(database)/documents/personal_market_snapshots/$(evalData.snapshotId))
+            && get(/databases/$(database)/documents/personal_market_snapshots/$(evalData.snapshotId)).data.ownerUid == request.auth.uid
+            && hasValidPersonalSnapshotHorizonEvaluation(
+              evalData,
+              forecastData,
+              releaseData,
+              get(/databases/$(database)/documents/personal_market_snapshots/$(evalData.snapshotId)).data
+            )
+          )
+        )
+      );
+    }
+
     function isValidEvaluationRecord(data, expectedTier, expectedSource) {
       return data.keys().hasAll([
           'id', 'ownerUid', 'forecastId', 'releaseId', 'snapshotSource',
@@ -749,28 +972,15 @@ service cloud.firestore {
           get(/databases/$(database)/documents/pre_release_forecasts/$(incoming().forecastId)).data,
           get(/databases/$(database)/documents/economic_releases/$(incoming().releaseId)).data
         )
-        && (
-          !(incoming().usdReactionOutcome in ['correct', 'incorrect'])
-          || (
-            incoming().snapshotId != null
-            && (
-              (
-                incoming().snapshotSource == 'shared'
-                && hasValidSnapshotHorizon(
-                  incoming(),
-                  get(/databases/$(database)/documents/shared_market_snapshots/$(incoming().snapshotId)).data
-                )
-              )
-              || (
-                incoming().snapshotSource == 'personal'
-                && get(/databases/$(database)/documents/personal_market_snapshots/$(incoming().snapshotId)).data.ownerUid == request.auth.uid
-                && hasValidSnapshotHorizon(
-                  incoming(),
-                  get(/databases/$(database)/documents/personal_market_snapshots/$(incoming().snapshotId)).data
-                )
-              )
-            )
-          )
+        && hasValidPersonalEconomicEvaluation(
+          incoming(),
+          get(/databases/$(database)/documents/pre_release_forecasts/$(incoming().forecastId)).data,
+          get(/databases/$(database)/documents/economic_releases/$(incoming().releaseId)).data
+        )
+        && hasValidPersonalUsdReaction(
+          incoming(),
+          get(/databases/$(database)/documents/pre_release_forecasts/$(incoming().forecastId)).data,
+          get(/databases/$(database)/documents/economic_releases/$(incoming().releaseId)).data
         );
       allow update, delete: if false;
     }
