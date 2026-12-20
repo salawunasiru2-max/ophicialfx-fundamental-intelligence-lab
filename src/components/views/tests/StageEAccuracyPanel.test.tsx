@@ -3,7 +3,62 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AccuracySummaryDoc, EvaluationRecordDoc } from '../../../types/macro';
 import { StageEAccuracyPanel } from '../StageEAccuracyPanel';
+
+function makeTs(iso: string) {
+  const ms = Date.parse(iso);
+  return {
+    seconds: Math.floor(ms / 1000),
+    nanoseconds: (ms % 1000) * 1_000_000,
+    toMillis: () => ms,
+  } as unknown as EvaluationRecordDoc['createdAt'];
+}
+
+function makePersonalEval(
+  overrides: Partial<EvaluationRecordDoc> & Pick<EvaluationRecordDoc, 'id'>,
+): EvaluationRecordDoc {
+  const ts = makeTs('2026-11-06T14:00:00.000Z');
+  return {
+    ownerUid: 'researcher-1',
+    forecastId: 'researcher-1__usd-nfp__2026-11',
+    releaseId: 'usd-nfp__2026-11',
+    snapshotSource: 'shared',
+    snapshotId: 'usd-nfp__2026-11__DXY',
+    indicatorId: 'usd-nfp',
+    evaluationHorizon: '15m',
+    economicOutcome: 'incorrect',
+    usdReactionOutcome: 'incorrect',
+    economicErrorAmount: 10,
+    usdHorizonChangePct: -0.25,
+    verificationTier: 'personal_unverified',
+    evaluationSource: 'client_browser',
+    evaluatedAt: ts,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+function makeCachedPersonalSummary(
+  overrides: Partial<AccuracySummaryDoc> & Pick<AccuracySummaryDoc, 'id'>,
+): AccuracySummaryDoc {
+  const ts = makeTs('2026-11-06T15:00:00.000Z');
+  return {
+    ownerUid: 'researcher-1',
+    indicatorScope: 'usd-nfp',
+    metricScope: 'economic_forecast',
+    verificationTier: 'personal_unverified',
+    totalEvaluated: 1,
+    correctCount: 1,
+    incorrectCount: 0,
+    inconclusiveCount: 0,
+    accuracyRate: 1,
+    lastComputedUtc: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
 
 describe('StageEAccuracyPanel (Stage E3 Option 1 Regression Suite)', () => {
   afterEach(() => {
@@ -69,7 +124,7 @@ describe('StageEAccuracyPanel (Stage E3 Option 1 Regression Suite)', () => {
       confirmWrite: true,
     });
     expect(await screen.findByRole('status')).toHaveTextContent(
-      /Recomputed 4 personal unverified accuracy summaries/i,
+      /Updated 4 personal cached summary snapshot\(s\).*not independently server-verified/i,
     );
 
     // Changing UID resets policy back to latest_revision and clears previous feedback
@@ -125,5 +180,154 @@ describe('StageEAccuracyPanel (Stage E3 Option 1 Regression Suite)', () => {
       groupByOwner: true,
       confirmWrite: true,
     });
+  });
+
+  it('2. derives personal accuracy live from evaluations, flags fabricated cached mismatches & missing buckets, and displays honest client-computed disclosures', () => {
+    const rev0Eval = makePersonalEval({
+      id: 'researcher-1__usd-nfp__2026-11__rev0__15m',
+      economicOutcome: 'incorrect',
+      usdReactionOutcome: 'incorrect',
+    });
+
+    const fabricatedCached = makeCachedPersonalSummary({
+      id: 'personal__researcher-1__usd-nfp__economic_forecast',
+      totalEvaluated: 1,
+      correctCount: 1,
+      incorrectCount: 0,
+      inconclusiveCount: 0,
+      accuracyRate: 1,
+    });
+
+    render(
+      <StageEAccuracyPanel
+        mode="researcher"
+        currentUid="researcher-1"
+        personalEvaluationsState={{
+          status: 'ready',
+          data: [rev0Eval],
+          fetchedAtIso: '2026-11-06T16:00:00.000Z',
+        }}
+        primarySummariesState={{
+          status: 'ready',
+          data: [fabricatedCached],
+          fetchedAtIso: '2026-11-06T16:01:00.000Z',
+        }}
+        isSubmitting={false}
+        onRefreshSummaries={vi.fn()}
+        onRecomputeSummaries={vi.fn()}
+      />,
+    );
+
+    // Honest disclosure banner and freshness metadata
+    expect(
+      screen.getByText(
+        /Client-computed personal accuracy — not independently verified by the server/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Active Policy: latest_revision/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Evaluations Fetched: 2026-11-06T16:00:00\.000Z/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Cached Snapshot Updated: 2026-11-06T15:00:00\.000Z/i),
+    ).toBeInTheDocument();
+
+    // Live table shows 0% (incorrect), NEVER promoting fabricated cached 100%
+    const liveSection = screen.getByLabelText(
+      'Personal Accuracy Summaries (Personal — Unverified)',
+    );
+    expect(liveSection).toHaveTextContent('0%');
+    expect(liveSection).not.toHaveTextContent('100%');
+
+    // Comparison section flags mismatch and missing cached buckets
+    const comparisonSection = screen.getByLabelText(
+      'Cached Personal Summary Snapshot Comparison',
+    );
+    expect(comparisonSection).toHaveTextContent(/Cached Summary Mismatch \(1\)/i);
+    expect(comparisonSection).toHaveTextContent(/correctCount, incorrectCount, accuracyRate/i);
+    expect(comparisonSection).toHaveTextContent(/Missing Cached Summary Buckets/i);
+  });
+
+  it('3. switches revision policies live (latest_revision vs initial_release_only), flags stale/orphaned cached buckets on empty sets, and reports malformed/isolated skipped records separately', async () => {
+    const user = userEvent.setup();
+
+    const rev1Eval = makePersonalEval({
+      id: 'researcher-1__usd-nfp__2026-11__rev1__15m',
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    });
+    const wrongOwnerEval = makePersonalEval({
+      id: 'researcher-2__usd-nfp__2026-11__rev0__15m',
+      ownerUid: 'researcher-2',
+      forecastId: 'researcher-2__usd-nfp__2026-11',
+      economicOutcome: 'incorrect',
+    });
+    const wrongTierEval = makePersonalEval({
+      id: 'researcher-1__usd-nfp__2026-11__rev0__30m',
+      evaluationHorizon: '30m',
+      verificationTier: 'admin_verified',
+      economicOutcome: 'incorrect',
+    });
+    const cachedRev1Summary = makeCachedPersonalSummary({
+      id: 'personal__researcher-1__usd-nfp__economic_forecast',
+      totalEvaluated: 1,
+      correctCount: 1,
+      incorrectCount: 0,
+      accuracyRate: 1,
+    });
+
+    render(
+      <StageEAccuracyPanel
+        mode="researcher"
+        currentUid="researcher-1"
+        personalEvaluationsState={{
+          status: 'ready',
+          data: [rev1Eval, wrongOwnerEval, wrongTierEval],
+          excludedMalformedCount: 1,
+          excludedMalformedIds: ['upstream-missing-id-doc'],
+          fetchedAtIso: '2026-11-06T16:00:00.000Z',
+        }}
+        primarySummariesState={{
+          status: 'ready',
+          data: [cachedRev1Summary],
+          fetchedAtIso: '2026-11-06T16:01:00.000Z',
+        }}
+        isSubmitting={false}
+        onRefreshSummaries={vi.fn()}
+        onRecomputeSummaries={vi.fn()}
+      />,
+    );
+
+    // Malformed & isolated records surfaced honestly (1 upstream + 2 local isolated = 3 skipped; raw = 4; econ agg = 1)
+    expect(
+      screen.getByText(
+        /3 malformed, mismatched-ID, or isolated evaluation record\(s\) skipped from aggregation/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/upstream-missing-id-doc/i)).toBeInTheDocument();
+
+    // Under latest_revision, live accuracy is 100% and rev1 matches cached summary
+    const liveSection = screen.getByLabelText(
+      'Personal Accuracy Summaries (Personal — Unverified)',
+    );
+    expect(liveSection).toHaveTextContent('100%');
+
+    // Switch to initial_release_only -> rev1 excluded -> live is empty, cached summary becomes stale/orphaned
+    const policySelect = screen.getByLabelText(/Revision Policy/i);
+    await user.selectOptions(policySelect, 'initial_release_only');
+
+    expect(
+      screen.getByText(
+        /No valid personal evaluation records match Initial Release Only \(rev0\)/i,
+      ),
+    ).toBeInTheDocument();
+    const comparisonSection = screen.getByLabelText(
+      'Cached Personal Summary Snapshot Comparison',
+    );
+    expect(comparisonSection).toHaveTextContent(
+      /Stale \/ Orphaned Cached Summary Buckets \(1\)/i,
+    );
+    expect(comparisonSection).toHaveTextContent('100%');
+    expect(liveSection).not.toHaveTextContent('100%');
   });
 });

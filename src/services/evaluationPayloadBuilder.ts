@@ -1474,6 +1474,12 @@ export function buildAccuracySummaryCreatePayloadFromBucket(
   const resolvedCount = bucket.correctCount + bucket.incorrectCount;
   let normalizedAccuracyRate: number | null;
   if (resolvedCount === 0) {
+    if (bucket.accuracyRate !== null) {
+      return fail(
+        'INVALID_SUMMARY_METRICS',
+        `accuracyRate must be null when resolvedCount is 0 (received ${String(bucket.accuracyRate)}).`,
+      );
+    }
     normalizedAccuracyRate = null;
   } else {
     if (
@@ -1485,6 +1491,13 @@ export function buildAccuracySummaryCreatePayloadFromBucket(
       return fail(
         'INVALID_SUMMARY_METRICS',
         `accuracyRate must be a finite number in [0, 1] when resolvedCount > 0 (received ${String(bucket.accuracyRate)}).`,
+      );
+    }
+    const expectedRate = bucket.correctCount / resolvedCount;
+    if (Math.abs(bucket.accuracyRate - expectedRate) > 1e-9) {
+      return fail(
+        'INVALID_SUMMARY_METRICS',
+        `accuracyRate (${bucket.accuracyRate}) must equal correctCount / resolvedCount (${expectedRate}) within 1e-9.`,
       );
     }
     normalizedAccuracyRate = normalizeNumericZero(bucket.accuracyRate);
@@ -1607,6 +1620,16 @@ export function buildAccuracySummaryUpdatePayload(
     return fail(
       'IMMUTABLE_FIELD_MUTATION',
       `Summary verificationTier cannot change from "${existing.verificationTier}" to "${nextEntry.payload.verificationTier}".`,
+    );
+  }
+  const expectedCollection =
+    existing.verificationTier === 'admin_verified'
+      ? VERIFIED_ACCURACY_SUMMARIES_COLLECTION
+      : PERSONAL_ACCURACY_SUMMARIES_COLLECTION;
+  if (nextEntry.collection !== expectedCollection) {
+    return fail(
+      'INVALID_VERIFICATION_TIER',
+      `Existing summary verificationTier "${existing.verificationTier}" does not match target collection "${nextEntry.collection}".`,
     );
   }
 

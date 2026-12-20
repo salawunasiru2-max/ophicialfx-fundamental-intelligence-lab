@@ -918,5 +918,103 @@ describe('evaluationPayloadBuilder (Step E1-A)', () => {
           'IMMUTABLE_FIELD_MUTATION',
         );
     });
+
+    it('rejects non-null accuracyRate when resolvedCount is 0, rejects inconsistent accuracyRate outside 1e-9, and rejects mismatched existing verificationTier on update', () => {
+      // Non-null accuracyRate when resolvedCount === 0 must be rejected (never silently coerced to null)
+      const zeroResolvedNonNullRate = buildAccuracySummaryCreatePayloadFromBucket({
+        summaryId: 'personal__researcher_a__usd-nfp__economic_forecast',
+        ownerUid: 'researcher_a',
+        indicatorScope: 'usd-nfp',
+        metricScope: 'economic_forecast',
+        horizonScope: 'release',
+        verificationTier: 'personal_unverified',
+        totalEvaluated: 1,
+        correctCount: 0,
+        incorrectCount: 0,
+        inconclusiveCount: 1,
+        pendingCount: 0,
+        resolvedCount: 0,
+        accuracyRate: 0,
+      });
+      expect(zeroResolvedNonNullRate.ok).toBe(false);
+      if (!zeroResolvedNonNullRate.ok) {
+        expect(zeroResolvedNonNullRate.error.code).toBe('INVALID_SUMMARY_METRICS');
+      }
+
+      // Inconsistent accuracyRate outside 1e-9 tolerance must be rejected
+      const badRate = buildAccuracySummaryCreatePayloadFromBucket({
+        summaryId: 'personal__researcher_a__usd-nfp__economic_forecast',
+        ownerUid: 'researcher_a',
+        indicatorScope: 'usd-nfp',
+        metricScope: 'economic_forecast',
+        horizonScope: 'release',
+        verificationTier: 'personal_unverified',
+        totalEvaluated: 3,
+        correctCount: 1,
+        incorrectCount: 2,
+        inconclusiveCount: 0,
+        pendingCount: 0,
+        resolvedCount: 3,
+        accuracyRate: 0.5,
+      });
+      expect(badRate.ok).toBe(false);
+      if (!badRate.ok) {
+        expect(badRate.error.code).toBe('INVALID_SUMMARY_METRICS');
+      }
+
+      // Within 1e-9 tolerance succeeds
+      const withinTolerance = buildAccuracySummaryCreatePayloadFromBucket({
+        summaryId: 'personal__researcher_a__usd-nfp__economic_forecast',
+        ownerUid: 'researcher_a',
+        indicatorScope: 'usd-nfp',
+        metricScope: 'economic_forecast',
+        horizonScope: 'release',
+        verificationTier: 'personal_unverified',
+        totalEvaluated: 3,
+        correctCount: 1,
+        incorrectCount: 2,
+        inconclusiveCount: 0,
+        pendingCount: 0,
+        resolvedCount: 3,
+        accuracyRate: 1 / 3 + 5e-10,
+      });
+      expect(withinTolerance.ok).toBe(true);
+      if (!withinTolerance.ok) return;
+
+      // Updating a personal summary entry when existing snapshot claims admin_verified must be rejected
+      const tierMismatchUpdate = buildAccuracySummaryUpdatePayload(
+        {
+          id: withinTolerance.data.summaryId,
+          ownerUid: 'researcher_a',
+          indicatorScope: 'usd-nfp',
+          metricScope: 'economic_forecast',
+          verificationTier: 'admin_verified',
+        },
+        withinTolerance.data,
+      );
+      expect(tierMismatchUpdate.ok).toBe(false);
+      if (!tierMismatchUpdate.ok) {
+        expect(tierMismatchUpdate.error.code).toBe('IMMUTABLE_FIELD_MUTATION');
+      }
+
+      // Target collection disagreeing with existing.verificationTier must be rejected with INVALID_VERIFICATION_TIER
+      const collectionMismatchUpdate = buildAccuracySummaryUpdatePayload(
+        {
+          id: withinTolerance.data.summaryId,
+          ownerUid: 'researcher_a',
+          indicatorScope: 'usd-nfp',
+          metricScope: 'economic_forecast',
+          verificationTier: 'personal_unverified',
+        },
+        {
+          ...withinTolerance.data,
+          collection: VERIFIED_ACCURACY_SUMMARIES_COLLECTION,
+        },
+      );
+      expect(collectionMismatchUpdate.ok).toBe(false);
+      if (!collectionMismatchUpdate.ok) {
+        expect(collectionMismatchUpdate.error.code).toBe('INVALID_VERIFICATION_TIER');
+      }
+    });
   });
 });

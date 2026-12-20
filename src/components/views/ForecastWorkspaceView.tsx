@@ -664,12 +664,16 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
             (item) => item.ownerUid === capturedUid,
           ),
           fetchedAtIso: personalEvalRes.fetchedAtIso,
+          excludedMalformedCount: personalEvalRes.excludedMalformedCount,
+          excludedMalformedIds: personalEvalRes.excludedMalformedIds,
         });
       } else if (personalEvalRes.status === 'empty') {
         setPersonalEvaluationsState({
           status: 'empty',
           data: [],
           fetchedAtIso: personalEvalRes.fetchedAtIso,
+          excludedMalformedCount: personalEvalRes.excludedMalformedCount,
+          excludedMalformedIds: personalEvalRes.excludedMalformedIds,
         });
       } else {
         setPersonalEvaluationsState({
@@ -2354,6 +2358,7 @@ export function ForecastWorkspaceView({ onNavigate }: ForecastWorkspaceViewProps
             mode="researcher"
             currentUid={activeUid}
             primarySummariesState={personalSummariesState}
+            personalEvaluationsState={personalEvaluationsState}
             secondaryVerifiedSummariesState={verifiedSummariesState}
             isSubmitting={isSubmitting}
             onRefreshSummaries={() =>

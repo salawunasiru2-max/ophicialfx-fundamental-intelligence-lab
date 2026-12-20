@@ -52,11 +52,12 @@ import {
   type ExistingAccuracySummarySnapshot,
 } from './evaluationPayloadBuilder';
 import { preserveNullableNumber } from './firestoreMacroReadService';
-import type {
-  EvaluableRecordInput,
-  RevisionAggregationPolicy,
-  UsdPairQuoteConvention,
-  EconomicScoringMode,
+import {
+  aggregateAccuracySummariesWithDiagnostics,
+  type EvaluableRecordInput,
+  type RevisionAggregationPolicy,
+  type UsdPairQuoteConvention,
+  type EconomicScoringMode,
 } from './forecastScoringEngine';
 
 /**
@@ -282,11 +283,15 @@ export type EvaluationListReadResult =
       status: 'ready';
       data: EvaluationRecordDoc[];
       fetchedAtIso: string;
+      excludedMalformedCount?: number;
+      excludedMalformedIds?: string[];
     }
   | {
       status: 'empty';
       data: [];
       fetchedAtIso: string;
+      excludedMalformedCount?: number;
+      excludedMalformedIds?: string[];
     }
   | {
       status:
@@ -327,7 +332,21 @@ export interface AccuracySummaryWriteItemFailure {
   errorCode?: string;
 }
 
-export interface AccuracySummaryRecomputeSuccess {
+export interface AccuracySummaryDiagnosticsFields {
+  revisionPolicy?: RevisionAggregationPolicy;
+  validEvaluationCount?: number;
+  economicAggregatedCount?: number;
+  usdAggregatedCount?: number;
+  excludedEvaluationCount?: number;
+  skippedMalformedCount?: number;
+  skippedMalformedIds?: string[];
+  skippedByRevisionPolicyCount?: number;
+  staleSummaryIds?: string[];
+  zeroedStaleSummaryIds?: string[];
+}
+
+export interface AccuracySummaryRecomputeSuccess
+  extends AccuracySummaryDiagnosticsFields {
   ok: true;
   committed: true;
   verifiedByServerRead: true;
@@ -341,7 +360,8 @@ export interface AccuracySummaryRecomputeSuccess {
   summaries: AccuracySummaryWriteItemResult[];
 }
 
-export interface AccuracySummaryRecomputeFailure {
+export interface AccuracySummaryRecomputeFailure
+  extends AccuracySummaryDiagnosticsFields {
   ok: false;
   committed: false | 'unverified';
   partialSuccess: boolean;
@@ -850,6 +870,8 @@ function toExistingSummarySnapshot(
   docId: string,
 ): ExistingAccuracySummarySnapshot | null {
   if (
+    typeof raw.id !== 'string' ||
+    raw.id !== docId ||
     typeof raw.indicatorScope !== 'string' ||
     (raw.ownerUid !== null && typeof raw.ownerUid !== 'string') ||
     (raw.metricScope !== 'economic_forecast' &&
@@ -861,7 +883,7 @@ function toExistingSummarySnapshot(
   }
 
   return {
-    id: typeof raw.id === 'string' ? raw.id : docId,
+    id: raw.id,
     ownerUid: raw.ownerUid,
     indicatorScope: raw.indicatorScope,
     metricScope: raw.metricScope,
@@ -1859,7 +1881,16 @@ export async function fetchPersonalEvaluations(
         where('ownerUid', '==', authCheck.uid),
       ),
     );
+    const excludedMalformedIds: string[] = [];
     const records = snap.docs
+      .filter((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        if (typeof raw.id !== 'string' || raw.id !== d.id) {
+          excludedMalformedIds.push(d.id);
+          return false;
+        }
+        return true;
+      })
       .map((d) =>
         normalizeEvaluationReadDoc(d.data() as EvaluationRecordDoc, d.id),
       )
@@ -1886,10 +1917,14 @@ export async function fetchPersonalEvaluations(
       .sort((a, b) => a.id.localeCompare(b.id));
 
     const fetchedAtIso = new Date().toISOString();
+    const exclusionMeta = {
+      excludedMalformedCount: excludedMalformedIds.length,
+      excludedMalformedIds,
+    };
     if (records.length === 0) {
-      return { status: 'empty', data: [], fetchedAtIso };
+      return { status: 'empty', data: [], fetchedAtIso, ...exclusionMeta };
     }
-    return { status: 'ready', data: records, fetchedAtIso };
+    return { status: 'ready', data: records, fetchedAtIso, ...exclusionMeta };
   } catch (error) {
     const classified = classifyFirestoreEvalError(error, null);
     return {
@@ -1980,9 +2015,15 @@ async function persistAccuracySummaryEntries(params: {
   authorizedByUid: string;
   sourceEvaluationCount: number;
   entries: readonly AccuracySummaryBuildEntry[];
+  diagnostics?: AccuracySummaryDiagnosticsFields;
 }): Promise<AccuracySummaryRecomputeResult> {
-  const { collectionName, authorizedByUid, sourceEvaluationCount, entries } =
-    params;
+  const {
+    collectionName,
+    authorizedByUid,
+    sourceEvaluationCount,
+    entries,
+    diagnostics,
+  } = params;
 
   const services = getFirebaseServices();
   if (!services) {
@@ -2004,10 +2045,14 @@ async function persistAccuracySummaryEntries(params: {
         reason: 'unconfigured',
         message: 'Firebase services are unavailable.',
       })),
+      ...diagnostics,
     };
   }
 
-  if (entries.length === 0) {
+  const isPersonalCollection =
+    collectionName === PERSONAL_ACCURACY_SUMMARIES_COLLECTION;
+
+  if (entries.length === 0 && !isPersonalCollection) {
     return {
       ok: true,
       committed: true,
@@ -2018,13 +2063,14 @@ async function persistAccuracySummaryEntries(params: {
       sourceEvaluationCount,
       summaryCount: 0,
       summaries: [],
+      ...diagnostics,
     };
   }
 
   let existingPersonalSummaryMap: Map<string, Record<string, unknown>> | null =
     null;
 
-  if (collectionName === PERSONAL_ACCURACY_SUMMARIES_COLLECTION) {
+  if (isPersonalCollection) {
     try {
       const existingSummariesSnap = await getDocsFromServer(
         query(
@@ -2053,12 +2099,60 @@ async function persistAccuracySummaryEntries(params: {
         failedCount: 0,
         succeededSummaries: [],
         failedSummaries: [],
+        ...diagnostics,
       };
     }
   }
 
+  const producedSummaryIds = new Set(entries.map((entry) => entry.summaryId));
+  const staleSummaryIds: string[] = [];
+  const stalePersonalEntriesToZero: Array<{
+    summaryId: string;
+    raw: Record<string, unknown>;
+  }> = [];
+
+  if (existingPersonalSummaryMap !== null) {
+    for (const [summaryId, raw] of existingPersonalSummaryMap.entries()) {
+      if (producedSummaryIds.has(summaryId)) {
+        continue;
+      }
+      staleSummaryIds.push(summaryId);
+      const isAlreadyZeroed =
+        raw.totalEvaluated === 0 &&
+        raw.correctCount === 0 &&
+        raw.incorrectCount === 0 &&
+        raw.inconclusiveCount === 0 &&
+        raw.accuracyRate === null;
+      if (!isAlreadyZeroed) {
+        stalePersonalEntriesToZero.push({ summaryId, raw });
+      }
+    }
+    staleSummaryIds.sort((a, b) => a.localeCompare(b));
+    stalePersonalEntriesToZero.sort((a, b) =>
+      a.summaryId.localeCompare(b.summaryId),
+    );
+  }
+
+  if (entries.length === 0 && stalePersonalEntriesToZero.length === 0) {
+    return {
+      ok: true,
+      committed: true,
+      verifiedByServerRead: true,
+      status: 'empty',
+      collection: collectionName,
+      authorizedByUid,
+      sourceEvaluationCount,
+      summaryCount: 0,
+      summaries: [],
+      ...diagnostics,
+      staleSummaryIds,
+      zeroedStaleSummaryIds: [],
+    };
+  }
+
   const succeededSummaries: AccuracySummaryWriteItemResult[] = [];
   const failedSummaries: AccuracySummaryWriteItemFailure[] = [];
+  const zeroedStaleSummaryIds: string[] = [];
 
   for (const entry of entries) {
     const summaryRef = doc(services.db, collectionName, entry.summaryId);
@@ -2206,8 +2300,129 @@ async function persistAccuracySummaryEntries(params: {
     }
   }
 
+  for (const stale of stalePersonalEntriesToZero) {
+    const staleDocPath = `${PERSONAL_ACCURACY_SUMMARIES_COLLECTION}/${stale.summaryId}`;
+    const staleRef = doc(
+      services.db,
+      PERSONAL_ACCURACY_SUMMARIES_COLLECTION,
+      stale.summaryId,
+    );
+    const existingParsed = toExistingSummarySnapshot(
+      stale.raw,
+      stale.summaryId,
+    );
+    if (
+      !existingParsed ||
+      existingParsed.verificationTier !== 'personal_unverified' ||
+      existingParsed.ownerUid !== authorizedByUid
+    ) {
+      failedSummaries.push({
+        summaryId: stale.summaryId,
+        docPath: staleDocPath,
+        committed: false,
+        reason: 'validation_error',
+        message: `Stale personal summary "${stale.summaryId}" failed ownership or schema validation before zeroing.`,
+      });
+      continue;
+    }
+
+    const zeroPatch: FirestoreAccuracySummaryUpdatePatch = {
+      totalEvaluated: 0,
+      correctCount: 0,
+      incorrectCount: 0,
+      inconclusiveCount: 0,
+      accuracyRate: null,
+      lastComputedUtc: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await updateDoc(
+        staleRef,
+        zeroPatch as unknown as Record<string, FieldValue | number | null>,
+      );
+    } catch (error) {
+      const classified = classifyFirestoreEvalError(error, stale.summaryId);
+      failedSummaries.push({
+        summaryId: stale.summaryId,
+        docPath: staleDocPath,
+        committed: classified.committed,
+        reason: classified.reason,
+        message: classified.message,
+        errorCode: classified.errorCode,
+      });
+      continue;
+    }
+
+    try {
+      const readbackSnap = await getDocFromServer(staleRef);
+      if (!readbackSnap.exists()) {
+        failedSummaries.push({
+          summaryId: stale.summaryId,
+          docPath: staleDocPath,
+          committed: 'unverified',
+          reason: 'verification_failed',
+          message: `Server readback could not confirm zeroed stale summary "${stale.summaryId}".`,
+        });
+        continue;
+      }
+
+      const readbackDoc = normalizeSummaryReadDoc(
+        readbackSnap.data() as AccuracySummaryDoc,
+        stale.summaryId,
+      );
+      const expectedZeroed: AccuracySummaryBuildEntry['payload'] = {
+        id: existingParsed.id,
+        ownerUid: existingParsed.ownerUid,
+        indicatorScope: existingParsed.indicatorScope,
+        metricScope: existingParsed.metricScope,
+        verificationTier: existingParsed.verificationTier,
+        totalEvaluated: 0,
+        correctCount: 0,
+        incorrectCount: 0,
+        inconclusiveCount: 0,
+        accuracyRate: null,
+        lastComputedUtc: { kind: 'server_time' },
+        updatedAt: { kind: 'server_time' },
+      };
+
+      if (!doesSummaryReadbackMatch(readbackDoc, expectedZeroed)) {
+        failedSummaries.push({
+          summaryId: stale.summaryId,
+          docPath: staleDocPath,
+          committed: 'unverified',
+          reason: 'verification_failed',
+          message: `Server readback detected mismatched fields after zeroing stale summary "${stale.summaryId}".`,
+        });
+        continue;
+      }
+
+      zeroedStaleSummaryIds.push(stale.summaryId);
+    } catch (error) {
+      const classified = classifyFirestoreEvalError(
+        error,
+        stale.summaryId,
+        'unverified',
+      );
+      failedSummaries.push({
+        summaryId: stale.summaryId,
+        docPath: staleDocPath,
+        committed: 'unverified',
+        reason: classified.reason,
+        message: classified.message,
+        errorCode: classified.errorCode,
+      });
+    }
+  }
+
+  const finalDiagnostics: AccuracySummaryDiagnosticsFields = {
+    ...diagnostics,
+    ...(isPersonalCollection ? { staleSummaryIds, zeroedStaleSummaryIds } : {}),
+  };
+
   if (failedSummaries.length > 0) {
-    const partialSuccess = succeededSummaries.length > 0;
+    const partialSuccess =
+      succeededSummaries.length > 0 || zeroedStaleSummaryIds.length > 0;
     const primaryReason: EvaluationServiceFailureReason = partialSuccess
       ? 'partial_failure'
       : failedSummaries[0].reason;
@@ -2220,7 +2435,7 @@ async function persistAccuracySummaryEntries(params: {
       partialSuccess,
       reason: primaryReason,
       message: partialSuccess
-        ? `Recomputed ${succeededSummaries.length} summary(s), but ${failedSummaries.length} summary(s) failed verification or persistence.`
+        ? `Recomputed ${succeededSummaries.length} summary(s), zeroed ${zeroedStaleSummaryIds.length} stale bucket(s), but ${failedSummaries.length} summary(s) failed verification or persistence.`
         : failedSummaries[0].message,
       collection: collectionName,
       sourceEvaluationCount,
@@ -2228,6 +2443,7 @@ async function persistAccuracySummaryEntries(params: {
       failedCount: failedSummaries.length,
       succeededSummaries,
       failedSummaries,
+      ...finalDiagnostics,
     };
   }
 
@@ -2235,12 +2451,13 @@ async function persistAccuracySummaryEntries(params: {
     ok: true,
     committed: true,
     verifiedByServerRead: true,
-    status: 'ready',
+    status: entries.length === 0 ? 'empty' : 'ready',
     collection: collectionName,
     authorizedByUid,
     sourceEvaluationCount,
     summaryCount: succeededSummaries.length,
     summaries: succeededSummaries,
+    ...finalDiagnostics,
   };
 }
 
@@ -2322,7 +2539,14 @@ export async function recomputePersonalAccuracySummaries(
     };
   }
 
-  let rawEntries: Array<{ doc: EvaluationRecordDoc; hasMatchingDocId: boolean }>;
+  const revisionPolicy: RevisionAggregationPolicy =
+    input.revisionPolicy ?? 'latest_revision';
+
+  let rawEntries: Array<{
+    docId: string;
+    doc: EvaluationRecordDoc;
+    hasMatchingDocId: boolean;
+  }>;
   try {
     const snap = await getDocsFromServer(
       query(
@@ -2331,12 +2555,13 @@ export async function recomputePersonalAccuracySummaries(
       ),
     );
     rawEntries = snap.docs.map((d) => {
-      const rawData = d.data() as EvaluationRecordDoc;
+      const rawData = d.data() as Record<string, unknown>;
+      const hasMatchingDocId =
+        typeof rawData.id === 'string' && rawData.id === d.id;
       return {
-        doc: normalizeEvaluationReadDoc(rawData, d.id),
-        hasMatchingDocId:
-          rawData.id === undefined ||
-          (typeof rawData.id === 'string' && rawData.id === d.id),
+        docId: d.id,
+        doc: normalizeEvaluationReadDoc(rawData as unknown as EvaluationRecordDoc, d.id),
+        hasMatchingDocId,
       };
     });
   } catch (error) {
@@ -2353,6 +2578,7 @@ export async function recomputePersonalAccuracySummaries(
       failedCount: 0,
       succeededSummaries: [],
       failedSummaries: [],
+      revisionPolicy,
     };
   }
 
@@ -2373,6 +2599,7 @@ export async function recomputePersonalAccuracySummaries(
         failedCount: 0,
         succeededSummaries: [],
         failedSummaries: [],
+        revisionPolicy,
       };
     }
     if (record.ownerUid !== ownerUid) {
@@ -2388,22 +2615,55 @@ export async function recomputePersonalAccuracySummaries(
         failedCount: 0,
         succeededSummaries: [],
         failedSummaries: [],
+        revisionPolicy,
       };
     }
   }
 
+  const docIdMismatchIds = rawEntries
+    .filter((entry) => !entry.hasMatchingDocId)
+    .map((entry) => entry.docId);
   const consistentDocs = rawEntries
     .filter((entry) => entry.hasMatchingDocId)
     .map((entry) => entry.doc);
+  const evaluableInputs = consistentDocs.map(toEvaluableRecordInput);
 
-  const batchBuilt = buildAccuracySummaryBatchPayloads(
-    consistentDocs.map(toEvaluableRecordInput),
+  const aggregationResult = aggregateAccuracySummariesWithDiagnostics(
+    evaluableInputs,
     {
-      revisionPolicy: input.revisionPolicy ?? 'latest_revision',
+      revisionPolicy,
       includeAllUsdRollup: input.includeAllUsdRollup ?? true,
       groupByOwner: false,
     },
   );
+  const skippedMalformedIds = [
+    ...docIdMismatchIds,
+    ...aggregationResult.diagnostics.economic.skippedMalformedIds,
+  ];
+  const skippedMalformedCount = skippedMalformedIds.length;
+  const skippedByRevisionPolicyCount =
+    aggregationResult.diagnostics.economic.skippedByRevisionPolicyCount;
+  const diagnostics: AccuracySummaryDiagnosticsFields = {
+    revisionPolicy,
+    validEvaluationCount: Math.max(
+      0,
+      consistentDocs.length -
+        aggregationResult.diagnostics.economic.skippedMalformedCount,
+    ),
+    economicAggregatedCount: aggregationResult.diagnostics.economic.selectedCount,
+    usdAggregatedCount: aggregationResult.diagnostics.usdReaction.selectedCount,
+    excludedEvaluationCount:
+      skippedMalformedCount + skippedByRevisionPolicyCount,
+    skippedMalformedCount,
+    skippedMalformedIds,
+    skippedByRevisionPolicyCount,
+  };
+
+  const batchBuilt = buildAccuracySummaryBatchPayloads(evaluableInputs, {
+    revisionPolicy,
+    includeAllUsdRollup: input.includeAllUsdRollup ?? true,
+    groupByOwner: false,
+  });
 
   if (!batchBuilt.ok) {
     return {
@@ -2418,6 +2678,7 @@ export async function recomputePersonalAccuracySummaries(
       failedCount: 0,
       succeededSummaries: [],
       failedSummaries: [],
+      ...diagnostics,
     };
   }
 
@@ -2435,6 +2696,7 @@ export async function recomputePersonalAccuracySummaries(
       failedCount: 0,
       succeededSummaries: [],
       failedSummaries: [],
+      ...diagnostics,
     };
   }
 
@@ -2443,6 +2705,7 @@ export async function recomputePersonalAccuracySummaries(
     authorizedByUid: ownerUid,
     sourceEvaluationCount: rawDocs.length,
     entries: batchBuilt.data.personalSummaries,
+    diagnostics,
   });
 }
 
@@ -2671,6 +2934,10 @@ export async function fetchPersonalAccuracySummaries(
       ),
     );
     const records = snap.docs
+      .filter((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        return typeof raw.id === 'string' && raw.id === d.id;
+      })
       .map((d) =>
         normalizeSummaryReadDoc(d.data() as AccuracySummaryDoc, d.id),
       )

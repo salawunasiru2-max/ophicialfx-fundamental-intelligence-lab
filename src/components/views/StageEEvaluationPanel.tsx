@@ -44,8 +44,20 @@ import type {
 export type EvaluationListState =
   | { status: 'idle' }
   | { status: 'loading' }
-  | { status: 'ready'; data: EvaluationRecordDoc[]; fetchedAtIso: string }
-  | { status: 'empty'; data: []; fetchedAtIso: string }
+  | {
+      status: 'ready';
+      data: EvaluationRecordDoc[];
+      fetchedAtIso: string;
+      excludedMalformedCount?: number;
+      excludedMalformedIds?: string[];
+    }
+  | {
+      status: 'empty';
+      data: [];
+      fetchedAtIso: string;
+      excludedMalformedCount?: number;
+      excludedMalformedIds?: string[];
+    }
   | { status: 'error'; message: string };
 
 const INDICATOR_BY_ID = new Map<string, UsdIndicatorDefinition>(

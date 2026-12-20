@@ -8,8 +8,10 @@ import type {
 } from '../../types/macro';
 import {
   aggregateAccuracySummaries,
+  aggregateAccuracySummariesWithDiagnostics,
   buildAccuracySummaryId,
   buildRevisionAwareEvaluationId,
+  compareCachedSummariesToLive,
   DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
   extractSnapshotPriceForHorizon,
   parseRevisionAwareEvaluationId,
@@ -17,6 +19,7 @@ import {
   scoreEconomicForecast,
   scoreUsdMarketReaction,
   selectDeduplicatedRecords,
+  selectDeduplicatedRecordsWithDiagnostics,
   USD_REACTION_HORIZON_MS,
 } from '../forecastScoringEngine';
 
@@ -726,6 +729,246 @@ describe('forecastScoringEngine — Domain Contracts & Pure Scoring', () => {
       expect(allUsd15m?.correctCount).toBe(0);
       expect(allUsd15m?.incorrectCount).toBe(1);
       expect(allUsd15m?.accuracyRate).toBe(0);
+    });
+  });
+
+  describe('Priority 5 — diagnostics & cached-vs-live comparison', () => {
+    it('tracks malformed, policy-excluded, and superseded record counts in deduplication and aggregation diagnostics', () => {
+      const records = [
+        {
+          id: 'userA__usd-nfp__2026-11__rev0__15m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-nfp__2026-11',
+          releaseId: 'usd-nfp__2026-11',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '15m' as const,
+          economicOutcome: 'incorrect' as const,
+          usdReactionOutcome: 'incorrect' as const,
+          verificationTier: 'personal_unverified' as const,
+        },
+        {
+          id: 'userA__usd-nfp__2026-11__rev1__15m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-nfp__2026-11',
+          releaseId: 'usd-nfp__2026-11',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '15m' as const,
+          economicOutcome: 'correct' as const,
+          usdReactionOutcome: 'correct' as const,
+          verificationTier: 'personal_unverified' as const,
+        },
+        {
+          id: 'userA__usd-nfp__2026-11__rev1__30m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-nfp__2026-11',
+          releaseId: 'usd-nfp__2026-11',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '30m' as const,
+          economicOutcome: 'correct' as const,
+          usdReactionOutcome: 'incorrect' as const,
+          verificationTier: 'personal_unverified' as const,
+        },
+        {
+          id: 'arbitrary-malformed-id',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-nfp__2026-11',
+          releaseId: 'usd-nfp__2026-11',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '15m' as const,
+          economicOutcome: 'correct' as const,
+          usdReactionOutcome: 'correct' as const,
+          verificationTier: 'personal_unverified' as const,
+        },
+        {
+          id: '',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-cpi-core__2026-11',
+          releaseId: 'usd-cpi-core__2026-11',
+          indicatorId: 'usd-cpi-core',
+          evaluationHorizon: '15m' as const,
+          economicOutcome: 'correct' as const,
+          usdReactionOutcome: 'correct' as const,
+          verificationTier: 'personal_unverified' as const,
+        },
+      ];
+
+      const latestDedup = selectDeduplicatedRecordsWithDiagnostics(
+        records,
+        'economic_forecast',
+        'latest_revision',
+      );
+      expect(latestDedup.selected).toHaveLength(1);
+      expect(latestDedup.diagnostics).toEqual({
+        inputCount: 5,
+        selectedCount: 1,
+        skippedMalformedCount: 2,
+        skippedByRevisionPolicyCount: 0,
+        supersededByNewerRevisionCount: 2,
+        skippedMalformedIds: ['arbitrary-malformed-id', '(missing-id)'],
+      });
+
+      const initialAgg = aggregateAccuracySummariesWithDiagnostics(records, {
+        revisionPolicy: 'initial_release_only',
+      });
+      expect(initialAgg.diagnostics.revisionPolicy).toBe('initial_release_only');
+      expect(initialAgg.diagnostics.totalInputCount).toBe(5);
+      expect(initialAgg.diagnostics.economic.selectedCount).toBe(1);
+      expect(initialAgg.diagnostics.economic.skippedMalformedCount).toBe(2);
+      expect(initialAgg.diagnostics.economic.skippedByRevisionPolicyCount).toBe(2);
+      expect(initialAgg.diagnostics.usdReaction.selectedCount).toBe(1);
+      expect(initialAgg.diagnostics.usdReaction.skippedByRevisionPolicyCount).toBe(2);
+
+      const nfpEcon = initialAgg.buckets.find(
+        (b) => b.summaryId === 'personal__userA__usd-nfp__economic_forecast',
+      );
+      expect(nfpEcon?.accuracyRate).toBe(0);
+    });
+
+    it('compares cached summaries against live buckets with 1e-9 tolerance, strict null vs 0 equality, mismatches, missing, and stale/orphaned detection', () => {
+      const liveBuckets = aggregateAccuracySummaries([
+        {
+          id: 'userA__usd-nfp__2026-11__rev0__15m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-nfp__2026-11',
+          releaseId: 'usd-nfp__2026-11',
+          indicatorId: 'usd-nfp',
+          evaluationHorizon: '15m',
+          economicOutcome: 'correct',
+          usdReactionOutcome: 'inconclusive',
+          verificationTier: 'personal_unverified',
+        },
+        {
+          id: 'userA__usd-cpi-core__2026-11__rev0__15m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-cpi-core__2026-11',
+          releaseId: 'usd-cpi-core__2026-11',
+          indicatorId: 'usd-cpi-core',
+          evaluationHorizon: '15m',
+          economicOutcome: 'incorrect',
+          usdReactionOutcome: 'inconclusive',
+          verificationTier: 'personal_unverified',
+        },
+        {
+          id: 'userA__usd-ppi-core__2026-11__rev0__15m',
+          ownerUid: 'userA',
+          forecastId: 'userA__usd-ppi-core__2026-11',
+          releaseId: 'usd-ppi-core__2026-11',
+          indicatorId: 'usd-ppi-core',
+          evaluationHorizon: '15m',
+          economicOutcome: 'correct',
+          usdReactionOutcome: 'inconclusive',
+          verificationTier: 'personal_unverified',
+        },
+      ]);
+
+      const nfpLive = liveBuckets.find(
+        (b) => b.summaryId === 'personal__userA__usd-nfp__economic_forecast',
+      )!;
+      const allUsdEconLive = liveBuckets.find(
+        (b) => b.summaryId === 'personal__userA__ALL_USD__economic_forecast',
+      )!;
+      const nfpUsd15mLive = liveBuckets.find(
+        (b) => b.summaryId === 'personal__userA__usd-nfp__usd_reaction__15m',
+      )!;
+
+      // Matched within 1e-9 tolerance, mismatched fabricated counts/rate, null-vs-0 mismatch, missing cached buckets, and stale orphan
+      const result = compareCachedSummariesToLive({
+        revisionPolicy: 'latest_revision',
+        liveBuckets,
+        cachedSummaries: [
+          {
+            id: nfpLive.summaryId,
+            ownerUid: 'userA',
+            indicatorScope: 'usd-nfp',
+            metricScope: 'economic_forecast',
+            verificationTier: 'personal_unverified',
+            totalEvaluated: 1,
+            correctCount: 1,
+            incorrectCount: 0,
+            inconclusiveCount: 0,
+            accuracyRate: 1 - 5e-10,
+          },
+          {
+            id: allUsdEconLive.summaryId,
+            ownerUid: 'userA',
+            indicatorScope: 'ALL_USD',
+            metricScope: 'economic_forecast',
+            verificationTier: 'personal_unverified',
+            totalEvaluated: 3,
+            correctCount: 3,
+            incorrectCount: 0,
+            inconclusiveCount: 0,
+            accuracyRate: 1,
+          },
+          {
+            id: nfpUsd15mLive.summaryId,
+            ownerUid: 'userA',
+            indicatorScope: 'usd-nfp',
+            metricScope: 'usd_reaction',
+            verificationTier: 'personal_unverified',
+            totalEvaluated: 1,
+            correctCount: 0,
+            incorrectCount: 0,
+            inconclusiveCount: 1,
+            accuracyRate: 0, // must NOT match null
+          },
+          {
+            id: 'personal__userA__usd-gdp__economic_forecast',
+            ownerUid: 'userA',
+            indicatorScope: 'usd-gdp',
+            metricScope: 'economic_forecast',
+            verificationTier: 'personal_unverified',
+            totalEvaluated: 2,
+            correctCount: 2,
+            incorrectCount: 0,
+            inconclusiveCount: 0,
+            accuracyRate: 1,
+          },
+        ],
+      });
+
+      expect(result.hasIntegrityIssues).toBe(true);
+      expect(result.matchedCount).toBe(1);
+      expect(result.mismatched).toHaveLength(2);
+      const allUsdMismatch = result.mismatched.find(
+        (m) => m.summaryId === allUsdEconLive.summaryId,
+      );
+      expect(allUsdMismatch?.mismatchedFields).toEqual([
+        'correctCount',
+        'incorrectCount',
+        'accuracyRate',
+      ]);
+      const nullVsZeroMismatch = result.mismatched.find(
+        (m) => m.summaryId === nfpUsd15mLive.summaryId,
+      );
+      expect(nullVsZeroMismatch?.mismatchedFields).toEqual(['accuracyRate']);
+      expect(result.staleOrphaned.map((s) => s.id)).toEqual([
+        'personal__userA__usd-gdp__economic_forecast',
+      ]);
+      expect(result.missingCached.length).toBe(liveBuckets.length - 3);
+
+      // Empty live evaluation set flags all existing cached summaries as stale/orphaned
+      const emptyComparison = compareCachedSummariesToLive({
+        revisionPolicy: 'initial_release_only',
+        liveBuckets: [],
+        cachedSummaries: [
+          {
+            id: 'personal__userA__usd-nfp__economic_forecast',
+            ownerUid: 'userA',
+            indicatorScope: 'usd-nfp',
+            metricScope: 'economic_forecast',
+            verificationTier: 'personal_unverified',
+            totalEvaluated: 1,
+            correctCount: 1,
+            incorrectCount: 0,
+            inconclusiveCount: 0,
+            accuracyRate: 1,
+          },
+        ],
+      });
+      expect(emptyComparison.hasIntegrityIssues).toBe(true);
+      expect(emptyComparison.matchedCount).toBe(0);
+      expect(emptyComparison.staleOrphaned).toHaveLength(1);
     });
   });
 });

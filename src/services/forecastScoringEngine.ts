@@ -886,22 +886,48 @@ export function resolveRevisionNumber(
   return parsed.revisionNumber;
 }
 
-export function selectDeduplicatedRecords(
+export interface DeduplicationDiagnostics {
+  inputCount: number;
+  selectedCount: number;
+  skippedMalformedCount: number;
+  skippedByRevisionPolicyCount: number;
+  supersededByNewerRevisionCount: number;
+  skippedMalformedIds: string[];
+}
+
+export interface DeduplicationResult {
+  selected: EvaluableRecordInput[];
+  diagnostics: DeduplicationDiagnostics;
+}
+
+export function selectDeduplicatedRecordsWithDiagnostics(
   records: readonly EvaluableRecordInput[],
   metricScope: AccuracyMetricScope,
   revisionPolicy: RevisionAggregationPolicy,
-): EvaluableRecordInput[] {
+): DeduplicationResult {
   const byDedupKey = new Map<
     string,
     { record: EvaluableRecordInput; revisionNumber: number }
   >();
 
+  let skippedMalformedCount = 0;
+  let skippedByRevisionPolicyCount = 0;
+  let supersededByNewerRevisionCount = 0;
+  const skippedMalformedIds: string[] = [];
+
   for (const record of records) {
     const rev = resolveRevisionNumber(record);
     if (rev === null) {
+      skippedMalformedCount += 1;
+      if (typeof record.id === 'string' && record.id.length > 0) {
+        skippedMalformedIds.push(record.id);
+      } else {
+        skippedMalformedIds.push('(missing-id)');
+      }
       continue;
     }
     if (revisionPolicy === 'initial_release_only' && rev !== 0) {
+      skippedByRevisionPolicyCount += 1;
       continue;
     }
 
@@ -911,12 +937,40 @@ export function selectDeduplicatedRecords(
         : `${record.verificationTier}::${record.ownerUid}::${record.forecastId}::${record.releaseId}::${record.evaluationHorizon}`;
 
     const existing = byDedupKey.get(dedupKey);
-    if (!existing || rev > existing.revisionNumber) {
+    if (!existing) {
       byDedupKey.set(dedupKey, { record, revisionNumber: rev });
+    } else if (rev > existing.revisionNumber) {
+      supersededByNewerRevisionCount += 1;
+      byDedupKey.set(dedupKey, { record, revisionNumber: rev });
+    } else {
+      supersededByNewerRevisionCount += 1;
     }
   }
 
-  return Array.from(byDedupKey.values(), (entry) => entry.record);
+  const selected = Array.from(byDedupKey.values(), (entry) => entry.record);
+  return {
+    selected,
+    diagnostics: {
+      inputCount: records.length,
+      selectedCount: selected.length,
+      skippedMalformedCount,
+      skippedByRevisionPolicyCount,
+      supersededByNewerRevisionCount,
+      skippedMalformedIds,
+    },
+  };
+}
+
+export function selectDeduplicatedRecords(
+  records: readonly EvaluableRecordInput[],
+  metricScope: AccuracyMetricScope,
+  revisionPolicy: RevisionAggregationPolicy,
+): EvaluableRecordInput[] {
+  return selectDeduplicatedRecordsWithDiagnostics(
+    records,
+    metricScope,
+    revisionPolicy,
+  ).selected;
 }
 
 function computeBucketMetrics(
@@ -983,6 +1037,18 @@ function computeBucketMetrics(
   };
 }
 
+export interface AccuracyAggregationDiagnostics {
+  revisionPolicy: RevisionAggregationPolicy;
+  totalInputCount: number;
+  economic: DeduplicationDiagnostics;
+  usdReaction: DeduplicationDiagnostics;
+}
+
+export interface AccuracyAggregationWithDiagnosticsResult {
+  buckets: AggregatedAccuracyBucket[];
+  diagnostics: AccuracyAggregationDiagnostics;
+}
+
 /**
  * Aggregates evaluated forecasts into accuracy buckets strictly separated by:
  * 1. verificationTier ('personal_unverified' vs 'admin_verified')
@@ -990,21 +1056,27 @@ function computeBucketMetrics(
  * 3. horizonScope ('release' for economic, vs '15m'/'30m'/'1h'/'4h' for USD)
  * 4. indicatorScope (individual indicatorId + optional 'ALL_USD' rollup)
  *
- * Economic forecasts evaluated across multiple USD horizons are deduplicated so each
- * forecast contributes once per release/revision to economic_forecast accuracy.
+ * Also returns explicit diagnostics for malformed, policy-excluded, and superseded records.
  */
-export function aggregateAccuracySummaries(
+export function aggregateAccuracySummariesWithDiagnostics(
   records: readonly EvaluableRecordInput[],
   options: AccuracyAggregationOptions = {},
-): AggregatedAccuracyBucket[] {
+): AccuracyAggregationWithDiagnosticsResult {
   const revisionPolicy = options.revisionPolicy ?? 'latest_revision';
   const includeAllUsdRollup = options.includeAllUsdRollup ?? true;
   const groupByOwner = options.groupByOwner ?? false;
 
   const buckets: AggregatedAccuracyBucket[] = [];
 
-  const collectBucketsForMetric = (metricScope: AccuracyMetricScope) => {
-    const deduped = selectDeduplicatedRecords(records, metricScope, revisionPolicy);
+  const collectBucketsForMetric = (
+    metricScope: AccuracyMetricScope,
+  ): DeduplicationDiagnostics => {
+    const { selected: deduped, diagnostics } =
+      selectDeduplicatedRecordsWithDiagnostics(
+        records,
+        metricScope,
+        revisionPolicy,
+      );
 
     const grouped = new Map<
       string,
@@ -1086,10 +1158,161 @@ export function aggregateAccuracySummaries(
         ),
       );
     }
+
+    return diagnostics;
   };
 
-  collectBucketsForMetric('economic_forecast');
-  collectBucketsForMetric('usd_reaction');
+  const economic = collectBucketsForMetric('economic_forecast');
+  const usdReaction = collectBucketsForMetric('usd_reaction');
 
-  return buckets.sort((a, b) => a.summaryId.localeCompare(b.summaryId));
+  return {
+    buckets: buckets.sort((a, b) => a.summaryId.localeCompare(b.summaryId)),
+    diagnostics: {
+      revisionPolicy,
+      totalInputCount: records.length,
+      economic,
+      usdReaction,
+    },
+  };
 }
+
+export function aggregateAccuracySummaries(
+  records: readonly EvaluableRecordInput[],
+  options: AccuracyAggregationOptions = {},
+): AggregatedAccuracyBucket[] {
+  return aggregateAccuracySummariesWithDiagnostics(records, options).buckets;
+}
+
+export interface CachedSummaryComparable {
+  id: string;
+  ownerUid: string | null;
+  indicatorScope: string;
+  metricScope: AccuracyMetricScope;
+  verificationTier: VerificationTier;
+  totalEvaluated: number;
+  correctCount: number;
+  incorrectCount: number;
+  inconclusiveCount: number;
+  accuracyRate: number | null;
+}
+
+export interface SummaryMismatchEntry<TCached extends CachedSummaryComparable> {
+  summaryId: string;
+  live: AggregatedAccuracyBucket;
+  cached: TCached;
+  mismatchedFields: string[];
+}
+
+export interface SummaryComparisonResult<TCached extends CachedSummaryComparable> {
+  revisionPolicy: RevisionAggregationPolicy;
+  matchedCount: number;
+  mismatched: SummaryMismatchEntry<TCached>[];
+  missingCached: AggregatedAccuracyBucket[];
+  staleOrphaned: TCached[];
+  hasIntegrityIssues: boolean;
+}
+
+const ACCURACY_RATE_COMPARISON_TOLERANCE = 1e-9;
+
+function areAccuracyRatesEqual(a: number | null, b: number | null): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  if (!Number.isFinite(a) || !Number.isFinite(b)) {
+    return false;
+  }
+  return Math.abs(a - b) <= ACCURACY_RATE_COMPARISON_TOLERANCE;
+}
+
+/**
+ * Compares live-derived accuracy buckets (computed directly from immutable evaluation records)
+ * against cached summary documents stored in Firestore. Flags value mismatches, missing cached
+ * buckets, and stale/orphaned cached buckets (including fabricated or wrong-policy entries).
+ */
+export function compareCachedSummariesToLive<
+  TCached extends CachedSummaryComparable,
+>(params: {
+  liveBuckets: readonly AggregatedAccuracyBucket[];
+  cachedSummaries: readonly TCached[];
+  revisionPolicy: RevisionAggregationPolicy;
+}): SummaryComparisonResult<TCached> {
+  const cachedById = new Map<string, TCached>();
+  for (const cached of params.cachedSummaries) {
+    cachedById.set(cached.id, cached);
+  }
+
+  const seenCachedIds = new Set<string>();
+  const mismatched: SummaryMismatchEntry<TCached>[] = [];
+  const missingCached: AggregatedAccuracyBucket[] = [];
+  let matchedCount = 0;
+
+  for (const live of params.liveBuckets) {
+    const cached = cachedById.get(live.summaryId);
+    if (!cached) {
+      missingCached.push(live);
+      continue;
+    }
+
+    seenCachedIds.add(live.summaryId);
+    const mismatchedFields: string[] = [];
+
+    if (cached.ownerUid !== live.ownerUid) mismatchedFields.push('ownerUid');
+    if (cached.indicatorScope !== live.indicatorScope) {
+      mismatchedFields.push('indicatorScope');
+    }
+    if (cached.metricScope !== live.metricScope) {
+      mismatchedFields.push('metricScope');
+    }
+    if (cached.verificationTier !== live.verificationTier) {
+      mismatchedFields.push('verificationTier');
+    }
+    if (cached.totalEvaluated !== live.totalEvaluated) {
+      mismatchedFields.push('totalEvaluated');
+    }
+    if (cached.correctCount !== live.correctCount) {
+      mismatchedFields.push('correctCount');
+    }
+    if (cached.incorrectCount !== live.incorrectCount) {
+      mismatchedFields.push('incorrectCount');
+    }
+    if (cached.inconclusiveCount !== live.inconclusiveCount) {
+      mismatchedFields.push('inconclusiveCount');
+    }
+    if (!areAccuracyRatesEqual(cached.accuracyRate, live.accuracyRate)) {
+      mismatchedFields.push('accuracyRate');
+    }
+
+    if (mismatchedFields.length > 0) {
+      mismatched.push({
+        summaryId: live.summaryId,
+        live,
+        cached,
+        mismatchedFields,
+      });
+    } else {
+      matchedCount += 1;
+    }
+  }
+
+  const staleOrphaned: TCached[] = [];
+  for (const cached of params.cachedSummaries) {
+    if (!seenCachedIds.has(cached.id)) {
+      staleOrphaned.push(cached);
+    }
+  }
+
+  staleOrphaned.sort((a, b) => a.id.localeCompare(b.id));
+
+  return {
+    revisionPolicy: params.revisionPolicy,
+    matchedCount,
+    mismatched,
+    missingCached,
+    staleOrphaned,
+    hasIntegrityIssues:
+      mismatched.length > 0 ||
+      missingCached.length > 0 ||
+      staleOrphaned.length > 0,
+  };
+}
+

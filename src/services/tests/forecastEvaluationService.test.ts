@@ -1505,4 +1505,296 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       validEval.document.economicOutcome === 'incorrect' ? 1 : 0,
     );
   });
+
+  it('rejects missing rawData.id in fetchPersonalEvaluations and recomputePersonalAccuracySummaries and exposes separate diagnostics counts', async () => {
+    setResearcherUser('researcher_a', true);
+
+    const validEval = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-cpi-headline__2026-11',
+      releaseId: 'usd-cpi-headline__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-cpi-headline__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(validEval.ok).toBe(true);
+    if (!validEval.ok) return;
+
+    const validDoc = { ...docs.get(`personal_evaluations/${validEval.evaluationId}`)! };
+
+    // Inject document whose raw payload is missing `id`
+    const missingIdKey = 'researcher_a__usd-nfp__2026-11__rev0__15m';
+    const docWithoutId: Record<string, unknown> = { ...validDoc, forecastId: 'researcher_a__usd-nfp__2026-11', indicatorId: 'usd-nfp' };
+    delete docWithoutId.id;
+    docs.set(`personal_evaluations/${missingIdKey}`, docWithoutId);
+
+    // Inject document with mismatched id
+    docs.set('personal_evaluations/wrong-key-doc', {
+      ...validDoc,
+      id: 'researcher_a__usd-nfp__2026-11__rev9__15m',
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    });
+
+    const fetched = await fetchPersonalEvaluations();
+    expect(fetched.status).toBe('ready');
+    if (fetched.status === 'ready') {
+      expect(fetched.data).toHaveLength(1);
+      expect(fetched.data[0].id).toBe(validEval.evaluationId);
+      expect(fetched.excludedMalformedCount).toBe(2);
+      expect(fetched.excludedMalformedIds).toEqual(
+        expect.arrayContaining([missingIdKey, 'wrong-key-doc']),
+      );
+    }
+
+    const recompute = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+      revisionPolicy: 'latest_revision',
+    });
+    expect(recompute.ok).toBe(true);
+    if (!recompute.ok) return;
+    expect(recompute.sourceEvaluationCount).toBe(3);
+    expect(recompute.validEvaluationCount).toBe(1);
+    expect(recompute.economicAggregatedCount).toBe(1);
+    expect(recompute.usdAggregatedCount).toBe(1);
+    expect(recompute.skippedMalformedCount).toBe(2);
+    expect(recompute.skippedMalformedIds).toEqual(
+      expect.arrayContaining([missingIdKey, 'wrong-key-doc']),
+    );
+    expect(recompute.excludedEvaluationCount).toBe(2);
+  });
+
+  it('detects and zeroes stale personal summary buckets when switching revision policies or when evaluations become empty without deleting immutable records', async () => {
+    setResearcherUser('researcher_a', true);
+
+    // Revise NFP release to rev1 and persist a rev1-only evaluation
+    docs.set('economic_releases/usd-nfp__2026-11', {
+      ...docs.get('economic_releases/usd-nfp__2026-11')!,
+      actualValue: 215,
+      revisedFromValue: 205,
+      revisionNumber: 1,
+      releaseStatus: 'revised',
+      latestRevisionId: 'rev-1',
+    });
+
+    const rev1Eval = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(rev1Eval.ok).toBe(true);
+    if (!rev1Eval.ok) return;
+
+    // 1. Recompute under latest_revision creates non-zero buckets
+    const latestRun = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+      revisionPolicy: 'latest_revision',
+    });
+    expect(latestRun.ok).toBe(true);
+    if (!latestRun.ok) return;
+    expect(latestRun.summaryCount).toBeGreaterThan(0);
+
+    const nfpSummaryPath =
+      'personal_accuracy_summaries/personal__researcher_a__usd-nfp__economic_forecast';
+    expect(docs.get(nfpSummaryPath)?.totalEvaluated).toBe(1);
+    expect(docs.get(nfpSummaryPath)?.accuracyRate).toBe(1);
+
+    // 2. Switch to initial_release_only -> rev1 is excluded, leaving stale non-zero summaries that must be detected & zeroed
+    state.callLog = [];
+    const initialOnlyRun = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+      revisionPolicy: 'initial_release_only',
+    });
+    expect(initialOnlyRun.ok).toBe(true);
+    if (!initialOnlyRun.ok) return;
+
+    expect(initialOnlyRun.status).toBe('empty');
+    expect(initialOnlyRun.summaryCount).toBe(0);
+    expect(initialOnlyRun.economicAggregatedCount).toBe(0);
+    expect(initialOnlyRun.skippedByRevisionPolicyCount).toBe(1);
+    expect(initialOnlyRun.excludedEvaluationCount).toBe(1);
+    expect(initialOnlyRun.staleSummaryIds).toContain(
+      'personal__researcher_a__usd-nfp__economic_forecast',
+    );
+    expect(initialOnlyRun.zeroedStaleSummaryIds).toContain(
+      'personal__researcher_a__usd-nfp__economic_forecast',
+    );
+    // Single list query on personal_accuracy_summaries
+    expect(
+      state.callLog.filter((c) => c === 'getDocsFromServer:personal_accuracy_summaries'),
+    ).toHaveLength(1);
+    // Stale doc is zeroed cleanly with null accuracyRate
+    expect(docs.get(nfpSummaryPath)?.totalEvaluated).toBe(0);
+    expect(docs.get(nfpSummaryPath)?.correctCount).toBe(0);
+    expect(docs.get(nfpSummaryPath)?.incorrectCount).toBe(0);
+    expect(docs.get(nfpSummaryPath)?.inconclusiveCount).toBe(0);
+    expect(docs.get(nfpSummaryPath)?.accuracyRate).toBeNull();
+    // Immutable evaluation record was NOT deleted
+    expect(docs.has(`personal_evaluations/${rev1Eval.evaluationId}`)).toBe(true);
+
+    // 3. Re-running when stale buckets are already zeroed reports staleSummaryIds but does not redundantly update
+    state.callLog = [];
+    const secondEmptyRun = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+      revisionPolicy: 'initial_release_only',
+    });
+    expect(secondEmptyRun.ok).toBe(true);
+    if (!secondEmptyRun.ok) return;
+    expect(secondEmptyRun.staleSummaryIds).toContain(
+      'personal__researcher_a__usd-nfp__economic_forecast',
+    );
+    expect(secondEmptyRun.zeroedStaleSummaryIds).toEqual([]);
+    expect(
+      state.callLog.some((c) => c.startsWith('updateDoc:personal_accuracy_summaries/')),
+    ).toBe(false);
+  });
+
+  it('zeroes stale personal summary documents on a completely empty personal_evaluations set', async () => {
+    setResearcherUser('researcher_a', true);
+    const staleId = 'personal__researcher_a__usd-nfp__economic_forecast';
+    docs.set(`personal_accuracy_summaries/${staleId}`, {
+      id: staleId,
+      ownerUid: 'researcher_a',
+      indicatorScope: 'usd-nfp',
+      metricScope: 'economic_forecast',
+      verificationTier: 'personal_unverified',
+      totalEvaluated: 4,
+      correctCount: 4,
+      incorrectCount: 0,
+      inconclusiveCount: 0,
+      accuracyRate: 1,
+      lastComputedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+      updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    });
+
+    const emptyRun = await recomputePersonalAccuracySummaries({ confirmWrite: true });
+    expect(emptyRun.ok).toBe(true);
+    if (!emptyRun.ok) return;
+    expect(emptyRun.status).toBe('empty');
+    expect(emptyRun.staleSummaryIds).toEqual([staleId]);
+    expect(emptyRun.zeroedStaleSummaryIds).toEqual([staleId]);
+    expect(docs.get(`personal_accuracy_summaries/${staleId}`)?.totalEvaluated).toBe(0);
+    expect(docs.get(`personal_accuracy_summaries/${staleId}`)?.accuracyRate).toBeNull();
+  });
+
+  it('excludes aggregation-stage malformed canonical IDs from validEvaluationCount without double-counting', async () => {
+    setResearcherUser('researcher_a', true);
+
+    const validEval = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-cpi-headline__2026-11',
+      releaseId: 'usd-cpi-headline__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-cpi-headline__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(validEval.ok).toBe(true);
+    if (!validEval.ok) return;
+
+    const validDoc = { ...docs.get(`personal_evaluations/${validEval.evaluationId}`)! };
+
+    // 1. Doc key matches raw.id, so it passes hasMatchingDocId, but ID itself is non-canonical/malformed
+    const arbitraryMatchingId = 'arbitrary-noncanonical-id';
+    docs.set(`personal_evaluations/${arbitraryMatchingId}`, {
+      ...validDoc,
+      id: arbitraryMatchingId,
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    });
+
+    // 2. Doc key matches raw.id, but ID references wrong forecastId (forged rev99)
+    const forgedRevId = 'other_forecast__rev99__15m';
+    docs.set(`personal_evaluations/${forgedRevId}`, {
+      ...validDoc,
+      id: forgedRevId,
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    });
+
+    // 3. Doc key mismatches raw.id (caught earlier by hasMatchingDocId)
+    docs.set('personal_evaluations/mismatch-key', {
+      ...validDoc,
+      id: 'researcher_a__usd-cpi-headline__2026-11__rev77__15m',
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    });
+
+    const recompute = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+      revisionPolicy: 'latest_revision',
+    });
+    expect(recompute.ok).toBe(true);
+    if (!recompute.ok) return;
+
+    expect(recompute.sourceEvaluationCount).toBe(4);
+    expect(recompute.validEvaluationCount).toBe(1);
+    expect(recompute.economicAggregatedCount).toBe(1);
+    expect(recompute.usdAggregatedCount).toBe(1);
+    expect(recompute.skippedMalformedCount).toBe(3);
+    expect(recompute.excludedEvaluationCount).toBe(3);
+    expect(recompute.skippedMalformedIds).toEqual(
+      expect.arrayContaining([
+        'mismatch-key',
+        arbitraryMatchingId,
+        forgedRevId,
+      ]),
+    );
+  });
+
+  it('rejects cached personal accuracy summaries with missing or mismatched raw.id in fetchPersonalAccuracySummaries', async () => {
+    setResearcherUser('researcher_a', true);
+
+    const validId = 'personal__researcher_a__usd-nfp__economic_forecast';
+    const mismatchedKey = 'personal__researcher_a__usd-cpi-core__economic_forecast';
+    const missingIdKey = 'personal__researcher_a__usd-ppi-core__economic_forecast';
+    const baseSummary = {
+      ownerUid: 'researcher_a',
+      indicatorScope: 'usd-nfp',
+      metricScope: 'economic_forecast',
+      verificationTier: 'personal_unverified',
+      totalEvaluated: 1,
+      correctCount: 1,
+      incorrectCount: 0,
+      inconclusiveCount: 0,
+      accuracyRate: 1,
+      lastComputedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+      updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    };
+
+    docs.set(`personal_accuracy_summaries/${validId}`, {
+      ...baseSummary,
+      id: validId,
+    });
+    docs.set(`personal_accuracy_summaries/${mismatchedKey}`, {
+      ...baseSummary,
+      indicatorScope: 'usd-cpi-core',
+      id: 'personal__researcher_a__spoofed__economic_forecast',
+    });
+    const missingIdDoc: Record<string, unknown> = {
+      ...baseSummary,
+      indicatorScope: 'usd-ppi-core',
+    };
+    delete missingIdDoc.id;
+    docs.set(`personal_accuracy_summaries/${missingIdKey}`, missingIdDoc);
+
+    const fetched = await fetchPersonalAccuracySummaries();
+    expect(fetched.status).toBe('ready');
+    if (fetched.status === 'ready') {
+      expect(fetched.data.map((d) => d.id)).toEqual([validId]);
+    }
+
+    // When only missing/mismatched summary docs exist, result is empty (never falls back to doc.id)
+    docs.delete(`personal_accuracy_summaries/${validId}`);
+    const fetchedEmpty = await fetchPersonalAccuracySummaries();
+    expect(fetchedEmpty.status).toBe('empty');
+    if (fetchedEmpty.status === 'empty') {
+      expect(fetchedEmpty.data).toEqual([]);
+    }
+  });
 });
