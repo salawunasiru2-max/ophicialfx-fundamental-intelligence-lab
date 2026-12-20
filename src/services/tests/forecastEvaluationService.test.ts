@@ -1797,4 +1797,97 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       expect(fetchedEmpty.data).toEqual([]);
     }
   });
+
+  it('rejects missing or mismatched raw.id in fetchVerifiedOutcomes, recomputeVerifiedAccuracySummaries, and fetchVerifiedAccuracySummaries (F-14)', async () => {
+    setAdminUser();
+
+    const validEval = await evaluateAndPersistVerifiedOutcome({
+      forecastId: 'researcher_a__usd-cpi-headline__2026-11',
+      releaseId: 'usd-cpi-headline__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-cpi-headline__2026-11__DXY',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(validEval.ok).toBe(true);
+    if (!validEval.ok) return;
+
+    const validOutcome = { ...docs.get(`verified_outcomes/${validEval.evaluationId}`)! };
+
+    const missingOutcomeKey = 'researcher_a__usd-nfp__2026-11__rev0__15m';
+    const missingOutcomeDoc: Record<string, unknown> = {
+      ...validOutcome,
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    };
+    delete missingOutcomeDoc.id;
+    docs.set(`verified_outcomes/${missingOutcomeKey}`, missingOutcomeDoc);
+
+    const mismatchedOutcomeKey = 'verified-wrong-key';
+    docs.set(`verified_outcomes/${mismatchedOutcomeKey}`, {
+      ...validOutcome,
+      id: 'researcher_a__usd-nfp__2026-11__rev9__15m',
+      indicatorId: 'usd-nfp',
+      economicOutcome: 'correct',
+      usdReactionOutcome: 'correct',
+    });
+
+    const fetchedOutcomes = await fetchVerifiedOutcomes();
+    expect(fetchedOutcomes.status).toBe('ready');
+    if (fetchedOutcomes.status === 'ready') {
+      expect(fetchedOutcomes.data.map((d) => d.id)).toEqual([validEval.evaluationId]);
+      expect(fetchedOutcomes.excludedMalformedCount).toBe(2);
+      expect(fetchedOutcomes.excludedMalformedIds).toEqual(
+        expect.arrayContaining([missingOutcomeKey, mismatchedOutcomeKey]),
+      );
+    }
+
+    const recompute = await recomputeVerifiedAccuracySummaries({ confirmWrite: true });
+    expect(recompute.ok).toBe(true);
+    if (!recompute.ok) return;
+    expect(
+      recompute.summaries.some((s) => s.document.indicatorScope === 'usd-nfp'),
+    ).toBe(false);
+    const cpiSummary = recompute.summaries.find(
+      (s) => s.summaryId === 'verified__shared__usd-cpi-headline__economic_forecast',
+    );
+    expect(cpiSummary?.document.totalEvaluated).toBe(1);
+
+    // Verified accuracy summaries read check
+    const validSumId = 'verified__shared__usd-cpi-headline__economic_forecast';
+    const missingSumKey = 'verified__shared__usd-ppi-core__economic_forecast';
+    const mismatchedSumKey = 'verified__shared__usd-cpi-core__economic_forecast';
+    const baseVerifiedSummary = { ...docs.get(`verified_accuracy_summaries/${validSumId}`)! };
+
+    const missingSumDoc: Record<string, unknown> = {
+      ...baseVerifiedSummary,
+      indicatorScope: 'usd-ppi-core',
+    };
+    delete missingSumDoc.id;
+    docs.set(`verified_accuracy_summaries/${missingSumKey}`, missingSumDoc);
+
+    docs.set(`verified_accuracy_summaries/${mismatchedSumKey}`, {
+      ...baseVerifiedSummary,
+      indicatorScope: 'usd-cpi-core',
+      id: 'verified__shared__spoofed__economic_forecast',
+    });
+
+    const fetchedSummaries = await fetchVerifiedAccuracySummaries();
+    expect(fetchedSummaries.status).toBe('ready');
+    if (fetchedSummaries.status === 'ready') {
+      const ids = fetchedSummaries.data.map((d) => d.id);
+      expect(ids).toEqual([
+        'verified__shared__ALL_USD__economic_forecast',
+        'verified__shared__ALL_USD__usd_reaction__15m',
+        validSumId,
+        'verified__shared__usd-cpi-headline__usd_reaction__15m',
+      ]);
+      expect(ids).not.toContain(missingSumKey);
+      expect(ids).not.toContain(mismatchedSumKey);
+      expect(ids).not.toContain('verified__shared__spoofed__economic_forecast');
+    }
+  });
 });

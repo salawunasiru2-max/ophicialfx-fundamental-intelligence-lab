@@ -577,9 +577,17 @@ export async function createResearchEvidence(
     }
 
     const readbackRaw = readbackSnap.data() as ResearchEvidenceDoc;
+    if (typeof readbackRaw.id !== 'string' || readbackRaw.id !== evidenceId) {
+      return evidenceFailure(
+        'verification_failed',
+        `Server readback returned missing or mismatched document id for research evidence "${evidenceId}".`,
+        evidenceId,
+        { committed: 'unverified' },
+      );
+    }
     const readbackDoc: ResearchEvidenceDoc = {
       ...readbackRaw,
-      id: readbackRaw.id || evidenceId,
+      id: readbackRaw.id,
       releaseId: readbackRaw.releaseId ?? null,
       forecastId: readbackRaw.forecastId ?? null,
       sourcePublishedUtc: readbackRaw.sourcePublishedUtc ?? null,

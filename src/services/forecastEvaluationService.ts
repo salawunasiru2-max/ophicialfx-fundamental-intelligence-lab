@@ -790,13 +790,12 @@ function toEvaluationSnapshotInput(
 
 function normalizeEvaluationReadDoc(
   raw: EvaluationRecordDoc,
-  docId: string,
 ): EvaluationRecordDoc {
   const errNum = preserveNullableNumber(raw.economicErrorAmount);
   const pctNum = preserveNullableNumber(raw.usdHorizonChangePct);
   return {
     ...raw,
-    id: raw.id || docId,
+    id: typeof raw.id === 'string' ? raw.id : '',
     snapshotId: typeof raw.snapshotId === 'string' ? raw.snapshotId : null,
     economicErrorAmount: errNum === null ? null : normalizeNumericZero(errNum),
     usdHorizonChangePct: pctNum === null ? null : normalizeNumericZero(pctNum),
@@ -848,14 +847,11 @@ function doesEvaluationReadbackMatch(
   );
 }
 
-function normalizeSummaryReadDoc(
-  raw: AccuracySummaryDoc,
-  docId: string,
-): AccuracySummaryDoc {
+function normalizeSummaryReadDoc(raw: AccuracySummaryDoc): AccuracySummaryDoc {
   const accRate = preserveNullableNumber(raw.accuracyRate);
   return {
     ...raw,
-    id: raw.id || docId,
+    id: typeof raw.id === 'string' ? raw.id : '',
     ownerUid: typeof raw.ownerUid === 'string' ? raw.ownerUid : null,
     totalEvaluated: normalizeNumericZero(raw.totalEvaluated),
     correctCount: normalizeNumericZero(raw.correctCount),
@@ -1683,7 +1679,6 @@ async function evaluateAndPersistInternal(params: {
 
     const readbackDoc = normalizeEvaluationReadDoc(
       readbackSnap.data() as EvaluationRecordDoc,
-      evaluationId,
     );
 
     if (!doesEvaluationReadbackMatch(readbackDoc, payload)) {
@@ -1892,7 +1887,7 @@ export async function fetchPersonalEvaluations(
         return true;
       })
       .map((d) =>
-        normalizeEvaluationReadDoc(d.data() as EvaluationRecordDoc, d.id),
+        normalizeEvaluationReadDoc(d.data() as EvaluationRecordDoc),
       )
       .filter(
         (item) =>
@@ -1971,9 +1966,18 @@ export async function fetchVerifiedOutcomes(
     const snap = await getDocsFromServer(
       collection(services.db, VERIFIED_OUTCOMES_COLLECTION),
     );
+    const excludedMalformedIds: string[] = [];
     const records = snap.docs
+      .filter((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        if (typeof raw.id !== 'string' || raw.id !== d.id) {
+          excludedMalformedIds.push(d.id);
+          return false;
+        }
+        return true;
+      })
       .map((d) =>
-        normalizeEvaluationReadDoc(d.data() as EvaluationRecordDoc, d.id),
+        normalizeEvaluationReadDoc(d.data() as EvaluationRecordDoc),
       )
       .filter((item) => item.verificationTier === 'admin_verified')
       .filter((item) => {
@@ -1994,10 +1998,14 @@ export async function fetchVerifiedOutcomes(
       .sort((a, b) => a.id.localeCompare(b.id));
 
     const fetchedAtIso = new Date().toISOString();
+    const exclusionMeta = {
+      excludedMalformedCount: excludedMalformedIds.length,
+      excludedMalformedIds,
+    };
     if (records.length === 0) {
-      return { status: 'empty', data: [], fetchedAtIso };
+      return { status: 'empty', data: [], fetchedAtIso, ...exclusionMeta };
     }
-    return { status: 'ready', data: records, fetchedAtIso };
+    return { status: 'ready', data: records, fetchedAtIso, ...exclusionMeta };
   } catch (error) {
     const classified = classifyFirestoreEvalError(error, null);
     return {
@@ -2263,7 +2271,6 @@ async function persistAccuracySummaryEntries(params: {
 
       const readbackDoc = normalizeSummaryReadDoc(
         readbackSnap.data() as AccuracySummaryDoc,
-        entry.summaryId,
       );
 
       if (!doesSummaryReadbackMatch(readbackDoc, entry.payload)) {
@@ -2369,7 +2376,6 @@ async function persistAccuracySummaryEntries(params: {
 
       const readbackDoc = normalizeSummaryReadDoc(
         readbackSnap.data() as AccuracySummaryDoc,
-        stale.summaryId,
       );
       const expectedZeroed: AccuracySummaryBuildEntry['payload'] = {
         id: existingParsed.id,
@@ -2560,7 +2566,7 @@ export async function recomputePersonalAccuracySummaries(
         typeof rawData.id === 'string' && rawData.id === d.id;
       return {
         docId: d.id,
-        doc: normalizeEvaluationReadDoc(rawData as unknown as EvaluationRecordDoc, d.id),
+        doc: normalizeEvaluationReadDoc(rawData as unknown as EvaluationRecordDoc),
         hasMatchingDocId,
       };
     });
@@ -2777,10 +2783,9 @@ export async function recomputeVerifiedAccuracySummaries(
     rawEntries = snap.docs.map((d) => {
       const rawData = d.data() as EvaluationRecordDoc;
       return {
-        doc: normalizeEvaluationReadDoc(rawData, d.id),
+        doc: normalizeEvaluationReadDoc(rawData),
         hasMatchingDocId:
-          rawData.id === undefined ||
-          (typeof rawData.id === 'string' && rawData.id === d.id),
+          typeof rawData.id === 'string' && rawData.id === d.id,
       };
     });
   } catch (error) {
@@ -2938,9 +2943,7 @@ export async function fetchPersonalAccuracySummaries(
         const raw = d.data() as Record<string, unknown>;
         return typeof raw.id === 'string' && raw.id === d.id;
       })
-      .map((d) =>
-        normalizeSummaryReadDoc(d.data() as AccuracySummaryDoc, d.id),
-      )
+      .map((d) => normalizeSummaryReadDoc(d.data() as AccuracySummaryDoc))
       .filter(
         (item) =>
           item.ownerUid === authCheck.uid &&
@@ -3012,9 +3015,11 @@ export async function fetchVerifiedAccuracySummaries(
       collection(services.db, VERIFIED_ACCURACY_SUMMARIES_COLLECTION),
     );
     const records = snap.docs
-      .map((d) =>
-        normalizeSummaryReadDoc(d.data() as AccuracySummaryDoc, d.id),
-      )
+      .filter((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        return typeof raw.id === 'string' && raw.id === d.id;
+      })
+      .map((d) => normalizeSummaryReadDoc(d.data() as AccuracySummaryDoc))
       .filter((item) => item.verificationTier === 'admin_verified')
       .filter((item) => {
         if (

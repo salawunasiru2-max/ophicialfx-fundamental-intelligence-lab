@@ -842,4 +842,111 @@ describe('marketSnapshotService (Step E1-B)', () => {
     ]);
     expect(mockUpdateDoc).not.toHaveBeenCalled();
   });
+
+  it('rejects missing or mismatched raw.id in snapshot reads, release lookups, and backfill state lookups (F-20)', async () => {
+    setAdminUser();
+    const validShared = await createSharedMarketSnapshot({
+      releaseId: 'usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'DXY',
+      sourceName: 'Official Feed',
+      sourceUrl: 'https://example.org/dxy',
+      priceAtRelease: 104.2,
+      confirmWrite: true,
+    });
+    expect(validShared.ok).toBe(true);
+    if (!validShared.ok) return;
+
+    const baseShared = { ...docs.get(`shared_market_snapshots/${validShared.snapshotId}`)! };
+    const missingSharedKey = 'usd-nfp__2026-11__USDCHF';
+    const missingSharedDoc: Record<string, unknown> = { ...baseShared, pairSymbol: 'USDCHF' };
+    delete missingSharedDoc.id;
+    docs.set(`shared_market_snapshots/${missingSharedKey}`, missingSharedDoc);
+    docs.set('shared_market_snapshots/usd-nfp__2026-11__USDCAD', {
+      ...baseShared,
+      id: 'usd-nfp__2026-11__SPOOFED',
+      pairSymbol: 'USDCAD',
+    });
+
+    const sharedList = await fetchSharedMarketSnapshots();
+    expect(sharedList.status).toBe('ready');
+    if (sharedList.status === 'ready') {
+      expect(sharedList.data.map((d) => d.id)).toEqual([validShared.snapshotId]);
+    }
+
+    const byIdMissing = await fetchMarketSnapshotById('shared', missingSharedKey);
+    expect(byIdMissing.status).toBe('validation_error');
+    const byIdMismatch = await fetchMarketSnapshotById(
+      'shared',
+      'usd-nfp__2026-11__USDCAD',
+    );
+    expect(byIdMismatch.status).toBe('validation_error');
+
+    const backfillBadId = await backfillSharedMarketSnapshot({
+      snapshotId: missingSharedKey,
+      priceAt15m: 0.9,
+      confirmWrite: true,
+    });
+    expect(backfillBadId.ok).toBe(false);
+    if (!backfillBadId.ok) {
+      expect(backfillBadId.reason).toBe('validation_error');
+    }
+
+    // Personal snapshot list read rejects missing & mismatched raw.id
+    setResearcherUser('researcher_a', true);
+    const validPersonal = await createPersonalMarketSnapshot({
+      releaseId: 'usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'EURUSD',
+      sourceName: 'Broker Feed',
+      sourceUrl: 'https://example.org/eurusd',
+      priceAtRelease: 1.08,
+      confirmWrite: true,
+    });
+    expect(validPersonal.ok).toBe(true);
+    if (!validPersonal.ok) return;
+
+    const basePersonal = {
+      ...docs.get(`personal_market_snapshots/${validPersonal.snapshotId}`)!,
+    };
+    const missingPersonalDoc: Record<string, unknown> = {
+      ...basePersonal,
+      pairSymbol: 'GBPUSD',
+    };
+    delete missingPersonalDoc.id;
+    docs.set(
+      'personal_market_snapshots/researcher_a__usd-nfp__2026-11__GBPUSD',
+      missingPersonalDoc,
+    );
+    docs.set('personal_market_snapshots/researcher_a__usd-nfp__2026-11__AUDUSD', {
+      ...basePersonal,
+      id: 'researcher_a__usd-nfp__2026-11__OTHER',
+      pairSymbol: 'AUDUSD',
+    });
+
+    const personalList = await fetchPersonalMarketSnapshots();
+    expect(personalList.status).toBe('ready');
+    if (personalList.status === 'ready') {
+      expect(personalList.data.map((d) => d.id)).toEqual([validPersonal.snapshotId]);
+    }
+
+    // Release doc with mismatched id is rejected before creating snapshot
+    docs.set('economic_releases/usd-nfp__2026-12', {
+      ...docs.get('economic_releases/usd-nfp__2026-11')!,
+      id: 'usd-nfp__2026-WRONG',
+    });
+    const badRelSnap = await createPersonalMarketSnapshot({
+      releaseId: 'usd-nfp__2026-12',
+      indicatorId: 'usd-nfp',
+      pairSymbol: 'DXY',
+      sourceName: 'Broker Feed',
+      sourceUrl: 'https://example.org/dxy',
+      priceAtRelease: 104,
+      confirmWrite: true,
+    });
+    expect(badRelSnap.ok).toBe(false);
+    if (!badRelSnap.ok) {
+      expect(badRelSnap.reason).toBe('validation_error');
+    }
+  });
 });

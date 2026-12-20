@@ -290,7 +290,7 @@ interface LivePersonalDerivedData {
   fetchedAtIso: string | null;
 }
 
-function computeLivePersonalDerivedData(
+export function computeLivePersonalDerivedData(
   evaluationsState: EvaluationListState | undefined,
   currentUid: string,
   revisionPolicy: RevisionAggregationPolicy,
@@ -406,7 +406,11 @@ function computeLivePersonalDerivedData(
     status: personalBuckets.length === 0 ? 'empty' : 'ready',
     buckets: personalBuckets,
     rawDocCount: rawDocs.length + upstreamMalformedCount,
-    validRecordCount: isolatedValidRecords.length - agg.diagnostics.economic.skippedMalformedCount,
+    validRecordCount: Math.max(
+      0,
+      isolatedValidRecords.length -
+        agg.diagnostics.economic.skippedMalformedCount,
+    ),
     economicAggregatedCount: agg.diagnostics.economic.selectedCount,
     usdAggregatedCount: agg.diagnostics.usdReaction.selectedCount,
     excludedPolicyCount: agg.diagnostics.economic.skippedByRevisionPolicyCount,

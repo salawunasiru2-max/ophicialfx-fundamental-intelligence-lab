@@ -4,7 +4,11 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccuracySummaryDoc, EvaluationRecordDoc } from '../../../types/macro';
-import { StageEAccuracyPanel } from '../StageEAccuracyPanel';
+import * as forecastScoringEngine from '../../../services/forecastScoringEngine';
+import {
+  StageEAccuracyPanel,
+  computeLivePersonalDerivedData,
+} from '../StageEAccuracyPanel';
 
 function makeTs(iso: string) {
   const ms = Date.parse(iso);
@@ -329,5 +333,49 @@ describe('StageEAccuracyPanel (Stage E3 Option 1 Regression Suite)', () => {
     );
     expect(comparisonSection).toHaveTextContent('100%');
     expect(liveSection).not.toHaveTextContent('100%');
+  });
+
+  it('4. clamps validRecordCount to zero so it never becomes negative (F-16)', () => {
+    const validEval = makePersonalEval({
+      id: 'researcher-1__usd-nfp__2026-11__rev0__15m',
+    });
+
+    vi.spyOn(
+      forecastScoringEngine,
+      'aggregateAccuracySummariesWithDiagnostics',
+    ).mockReturnValueOnce({
+      buckets: [],
+      diagnostics: {
+        economic: {
+          selectedCount: 0,
+          skippedMalformedCount: 5,
+          skippedMalformedIds: ['a', 'b', 'c', 'd', 'e'],
+          skippedByRevisionPolicyCount: 0,
+          supersededByNewerRevisionCount: 0,
+        },
+        usdReaction: {
+          selectedCount: 0,
+          skippedMalformedCount: 5,
+          skippedMalformedIds: ['a', 'b', 'c', 'd', 'e'],
+          skippedByRevisionPolicyCount: 0,
+          supersededByNewerRevisionCount: 0,
+        },
+      },
+    } as unknown as ReturnType<
+      typeof forecastScoringEngine.aggregateAccuracySummariesWithDiagnostics
+    >);
+
+    const result = computeLivePersonalDerivedData(
+      {
+        status: 'ready',
+        data: [validEval],
+        fetchedAtIso: '2026-11-06T16:00:00.000Z',
+      },
+      'researcher-1',
+      'latest_revision',
+    );
+
+    expect(result.validRecordCount).toBe(0);
+    expect(result.validRecordCount).toBeGreaterThanOrEqual(0);
   });
 });

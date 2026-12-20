@@ -439,10 +439,23 @@ function parseOptionalPositivePrice(
   return { ok: false };
 }
 
+function hasMatchingDocumentId(raw: unknown, docId: string): boolean {
+  return (
+    typeof raw === 'object' &&
+    raw !== null &&
+    typeof (raw as { id?: unknown }).id === 'string' &&
+    (raw as { id: string }).id === docId
+  );
+}
+
 function toSnapshotReleaseReference(
   raw: Record<string, unknown>,
   docId: string,
 ): SnapshotReleaseReference | null {
+  if (!hasMatchingDocumentId(raw, docId)) {
+    return null;
+  }
+
   const scheduledMs = timestampToMillis(raw.scheduledReleaseUtc);
   if (scheduledMs === null) {
     return null;
@@ -475,7 +488,7 @@ function toSnapshotReleaseReference(
   }
 
   return {
-    id: typeof raw.id === 'string' ? raw.id : docId,
+    id: raw.id as string,
     indicatorId: raw.indicatorId,
     scheduledReleaseUtcMs: scheduledMs,
     sourcePublishedUtcMs: sourcePublishedMs,
@@ -501,6 +514,7 @@ function toExistingMarketSnapshotState(
   }
 
   if (
+    !hasMatchingDocumentId(raw, docId) ||
     typeof raw.releaseId !== 'string' ||
     typeof raw.indicatorId !== 'string' ||
     typeof raw.pairSymbol !== 'string' ||
@@ -525,7 +539,7 @@ function toExistingMarketSnapshotState(
   return {
     updatedAtMs,
     state: {
-      id: typeof raw.id === 'string' ? raw.id : docId,
+      id: raw.id as string,
       ownerUid: raw.ownerUid,
       releaseId: raw.releaseId,
       indicatorId: raw.indicatorId,
@@ -543,10 +557,7 @@ function toExistingMarketSnapshotState(
   };
 }
 
-function normalizeSnapshotReadDoc(
-  raw: MarketSnapshotDoc,
-  docId: string,
-): MarketSnapshotDoc {
+function normalizeSnapshotReadDoc(raw: MarketSnapshotDoc): MarketSnapshotDoc {
   const normalizeSlot = (val: unknown): number | null => {
     const num = preserveNullableNumber(val);
     return num === null ? null : normalizeNumericZero(num);
@@ -554,7 +565,7 @@ function normalizeSnapshotReadDoc(
 
   return {
     ...raw,
-    id: raw.id || docId,
+    id: typeof raw.id === 'string' ? raw.id : '',
     ownerUid: typeof raw.ownerUid === 'string' ? raw.ownerUid : null,
     priceAtRelease: normalizeSlot(raw.priceAtRelease),
     priceAt15m: normalizeSlot(raw.priceAt15m),
@@ -985,7 +996,6 @@ async function createSnapshotInternal(params: {
 
     const readbackDoc = normalizeSnapshotReadDoc(
       readbackSnap.data() as MarketSnapshotDoc,
-      snapshotId,
     );
 
     if (
@@ -1193,7 +1203,6 @@ async function backfillSnapshotInternal(params: {
 
     const readbackDoc = normalizeSnapshotReadDoc(
       readbackSnap.data() as MarketSnapshotDoc,
-      snapshotId,
     );
 
     if (
@@ -1481,9 +1490,8 @@ export async function fetchSharedMarketSnapshots(
       collection(services.db, SHARED_MARKET_SNAPSHOTS_COLLECTION),
     );
     const records = snap.docs
-      .map((d) =>
-        normalizeSnapshotReadDoc(d.data() as MarketSnapshotDoc, d.id),
-      )
+      .filter((d) => hasMatchingDocumentId(d.data(), d.id))
+      .map((d) => normalizeSnapshotReadDoc(d.data() as MarketSnapshotDoc))
       .filter(
         (item) =>
           item.verificationStatus === 'admin_verified' && item.ownerUid === null,
@@ -1563,9 +1571,8 @@ export async function fetchPersonalMarketSnapshots(
       ),
     );
     const records = snap.docs
-      .map((d) =>
-        normalizeSnapshotReadDoc(d.data() as MarketSnapshotDoc, d.id),
-      )
+      .filter((d) => hasMatchingDocumentId(d.data(), d.id))
+      .map((d) => normalizeSnapshotReadDoc(d.data() as MarketSnapshotDoc))
       .filter(
         (item) =>
           item.ownerUid === ownerUid &&
@@ -1649,10 +1656,16 @@ export async function fetchMarketSnapshotById(
       };
     }
 
-    const record = normalizeSnapshotReadDoc(
-      snap.data() as MarketSnapshotDoc,
-      snapshotId,
-    );
+    const rawSnapshot = snap.data() as MarketSnapshotDoc;
+    if (!hasMatchingDocumentId(rawSnapshot, snapshotId)) {
+      return {
+        status: 'validation_error',
+        data: null,
+        message: `Market snapshot "${snapshotId}" has a missing or mismatched document id field.`,
+      };
+    }
+
+    const record = normalizeSnapshotReadDoc(rawSnapshot);
 
     if (target === 'personal' && record.ownerUid !== authCheck.uid) {
       return {

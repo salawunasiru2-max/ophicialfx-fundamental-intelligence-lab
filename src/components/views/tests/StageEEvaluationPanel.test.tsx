@@ -965,4 +965,81 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
       screen.getByRole('button', { name: /Review Personal Evaluation/i }),
     ).toBeDisabled();
   });
+
+  it('9. renders accessible malformed-evaluation warning banner when excludedMalformedCount > 0 and omits it when zero (F-15)', () => {
+    const { rerender } = render(
+      <StageEEvaluationPanel
+        mode="researcher"
+        currentUid="researcher-1"
+        lockedForecasts={[makeLockedForecast()]}
+        releases={[makeReleasedNfp()]}
+        sharedSnapshots={[]}
+        personalSnapshots={[]}
+        evaluationsState={{
+          status: 'ready',
+          data: [],
+          fetchedAtIso: '2026-10-02T14:00:00.000Z',
+          excludedMalformedCount: 2,
+          excludedMalformedIds: ['bad-id-1', 'bad-id-2'],
+        }}
+        isSubmitting={false}
+        onRefreshEvaluations={vi.fn()}
+        onPersistEvaluation={vi.fn()}
+      />,
+    );
+
+    const readyAlert = screen.getByRole('alert');
+    expect(readyAlert).toHaveTextContent(
+      /2 malformed or mismatched-ID evaluation record\(s\) excluded from this view/i,
+    );
+    expect(readyAlert).toHaveTextContent(/Excluded IDs: bad-id-1, bad-id-2/i);
+
+    rerender(
+      <StageEEvaluationPanel
+        mode="researcher"
+        currentUid="researcher-1"
+        lockedForecasts={[makeLockedForecast()]}
+        releases={[makeReleasedNfp()]}
+        sharedSnapshots={[]}
+        personalSnapshots={[]}
+        evaluationsState={{
+          status: 'empty',
+          data: [],
+          fetchedAtIso: '2026-10-02T14:00:00.000Z',
+          excludedMalformedCount: 1,
+          excludedMalformedIds: ['only-bad-doc'],
+        }}
+        isSubmitting={false}
+        onRefreshEvaluations={vi.fn()}
+        onPersistEvaluation={vi.fn()}
+      />,
+    );
+    const emptyAlert = screen.getByRole('alert');
+    expect(emptyAlert).toHaveTextContent(
+      /1 malformed or mismatched-ID evaluation record\(s\) excluded from this view/i,
+    );
+    expect(emptyAlert).toHaveTextContent(/Excluded IDs: only-bad-doc/i);
+
+    rerender(
+      <StageEEvaluationPanel
+        mode="researcher"
+        currentUid="researcher-1"
+        lockedForecasts={[makeLockedForecast()]}
+        releases={[makeReleasedNfp()]}
+        sharedSnapshots={[]}
+        personalSnapshots={[]}
+        evaluationsState={{
+          status: 'empty',
+          data: [],
+          fetchedAtIso: '2026-10-02T14:00:00.000Z',
+          excludedMalformedCount: 0,
+          excludedMalformedIds: [],
+        }}
+        isSubmitting={false}
+        onRefreshEvaluations={vi.fn()}
+        onPersistEvaluation={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

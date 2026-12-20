@@ -867,5 +867,62 @@ describe('adminReleaseWriterService (Stage C2-B)', () => {
           ?.actualValue,
       ).toBe(5.31);
     });
+
+    it('rejects existing release docs with missing or mismatched id field instead of synthesizing docId (F-20)', async () => {
+      const scheduledMs = Date.UTC(2026, 9, 6, 14, 0, 0);
+      const baseRelease: Record<string, unknown> = {
+        indicatorId: 'usd-ppi-core',
+        indicatorCode: 'PPI-CORE',
+        referencePeriod: '2026-10',
+        scheduledReleaseUtc: MockTimestamp.fromMillis(scheduledMs),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'Percent MoM (%)',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: MockTimestamp.fromMillis(scheduledMs - 86_400_000),
+        updatedAt: MockTimestamp.fromMillis(scheduledMs - 86_400_000),
+      };
+
+      mockStore.docs.set('economic_releases/usd-ppi-core__2026-10', {
+        ...baseRelease,
+      });
+      const missingIdRes = await publishInitialRelease({
+        indicatorId: 'usd-ppi-core',
+        referencePeriod: '2026-10',
+        actualValue: 0.2,
+        sourcePublishedUtcMs: scheduledMs,
+        sourceUrl: 'https://www.bls.gov/ppi/',
+        confirmWrite: true,
+      });
+      expect(missingIdRes.ok).toBe(false);
+      if (!missingIdRes.ok) {
+        expect(missingIdRes.reason).toBe('validation_error');
+        expect(missingIdRes.committed).toBe(false);
+      }
+
+      mockStore.docs.set('economic_releases/usd-ppi-core__2026-10', {
+        ...baseRelease,
+        id: 'usd-ppi-core__SPOOFED',
+      });
+      const mismatchIdRes = await publishInitialRelease({
+        indicatorId: 'usd-ppi-core',
+        referencePeriod: '2026-10',
+        actualValue: 0.2,
+        sourcePublishedUtcMs: scheduledMs,
+        sourceUrl: 'https://www.bls.gov/ppi/',
+        confirmWrite: true,
+      });
+      expect(mismatchIdRes.ok).toBe(false);
+      if (!mismatchIdRes.ok) {
+        expect(mismatchIdRes.reason).toBe('validation_error');
+        expect(mismatchIdRes.committed).toBe(false);
+      }
+      expect(mockWriteBatchCommit).not.toHaveBeenCalled();
+    });
   });
 });

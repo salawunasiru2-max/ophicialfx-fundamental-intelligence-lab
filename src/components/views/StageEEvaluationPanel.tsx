@@ -1468,6 +1468,27 @@ export function StageEEvaluationPanel({
             </button>
           </div>
 
+          {(evaluationsState.status === 'ready' ||
+            evaluationsState.status === 'empty') &&
+            (evaluationsState.excludedMalformedCount ?? 0) > 0 && (
+              <div
+                role="alert"
+                className="mx-5 mt-4 rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-950 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-100"
+              >
+                <p className="font-semibold">
+                  {evaluationsState.excludedMalformedCount} malformed or
+                  mismatched-ID evaluation record(s) excluded from this view.
+                </p>
+                {evaluationsState.excludedMalformedIds &&
+                  evaluationsState.excludedMalformedIds.length > 0 && (
+                    <p className="mt-1 break-all font-mono text-[11px]">
+                      Excluded IDs:{' '}
+                      {evaluationsState.excludedMalformedIds.join(', ')}
+                    </p>
+                  )}
+              </div>
+            )}
+
           {evaluationsState.status === 'loading' && (
             <p
               role="status"

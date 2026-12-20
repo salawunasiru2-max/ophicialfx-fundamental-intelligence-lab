@@ -30,6 +30,15 @@ import type {
 
 const VALID_DOC_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
+function hasMatchingDocumentId(raw: unknown, docId: string): boolean {
+  return (
+    typeof raw === 'object' &&
+    raw !== null &&
+    typeof (raw as { id?: unknown }).id === 'string' &&
+    (raw as { id: string }).id === docId
+  );
+}
+
 export type ReadFailureStatus =
   | 'unconfigured'
   | 'unauthenticated'
@@ -326,7 +335,7 @@ async function resolveVerifiedReadSession(): Promise<VerifiedSessionResolution> 
       Boolean(currentUser.emailVerified) &&
       tokenResult.claims.email_verified === true;
   } catch {
-    verified = Boolean(currentUser.emailVerified);
+    verified = false;
   }
 
   // Re-check active auth user after async token inspection to catch mid-flight logout/switch
@@ -562,11 +571,12 @@ export async function fetchOfficialIndicatorsReadOnly(
 
       const snapshot = await getDocs(collection(services.db, 'indicators'));
       return snapshot.docs
+        .filter((docSnap) => hasMatchingDocumentId(docSnap.data(), docSnap.id))
         .map((docSnap) => {
           const raw = docSnap.data() as FirestoreIndicatorDoc;
           return {
             ...raw,
-            id: raw.id || docSnap.id,
+            id: raw.id,
           };
         })
         .sort((a, b) => (a.code ?? '').localeCompare(b.code ?? ''));
@@ -611,11 +621,12 @@ export async function fetchEconomicReleasesReadOnly(
 
       const snapshot = await getDocs(targetQuery);
       return snapshot.docs
+        .filter((docSnap) => hasMatchingDocumentId(docSnap.data(), docSnap.id))
         .map((docSnap) => {
           const raw = docSnap.data() as EconomicReleaseDoc;
           return {
             ...raw,
-            id: raw.id || docSnap.id,
+            id: raw.id,
             actualValue: preserveNullableNumber(raw.actualValue),
             revisedFromValue: preserveNullableNumber(raw.revisedFromValue),
           };
@@ -662,12 +673,20 @@ export async function fetchReleaseRevisionsReadOnly(
       );
       const snapshot = await getDocs(revisionsRef);
       return snapshot.docs
+        .filter((docSnap) => {
+          const raw = docSnap.data() as Record<string, unknown>;
+          return (
+            hasMatchingDocumentId(raw, docSnap.id) &&
+            typeof raw.releaseId === 'string' &&
+            raw.releaseId === releaseId
+          );
+        })
         .map((docSnap) => {
           const raw = docSnap.data() as ReleaseRevisionDoc;
           return {
             ...raw,
-            id: raw.id || docSnap.id,
-            releaseId: raw.releaseId || releaseId,
+            id: raw.id,
+            releaseId: raw.releaseId,
             previousValue: preserveNullableNumber(raw.previousValue),
           };
         })
@@ -733,11 +752,12 @@ export async function fetchResearchEvidenceReadOnly(
       );
 
       return snapshot.docs
+        .filter((docSnap) => hasMatchingDocumentId(docSnap.data(), docSnap.id))
         .map((docSnap) => {
           const raw = docSnap.data() as ResearchEvidenceDoc;
           return {
             ...raw,
-            id: raw.id || docSnap.id,
+            id: raw.id,
           };
         })
         .filter((item) => {

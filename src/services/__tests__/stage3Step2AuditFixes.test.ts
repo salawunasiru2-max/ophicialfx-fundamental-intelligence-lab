@@ -758,4 +758,170 @@ describe('Stage 3 Step 2 Audit Fixes', () => {
       }
     });
   });
+
+  describe('Phase 1 Audit Fixes (F-19 & F-20)', () => {
+    it('fails closed (status: unverified) when getIdTokenResult throws even if currentUser.emailVerified is true', async () => {
+      const user = makeMockUser('uid-token-error', { emailVerified: true });
+      (user.getIdTokenResult as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new Error('Network error refreshing ID token'),
+      );
+      emitAuthState(user);
+
+      const res = await fetchOfficialIndicatorsReadOnly();
+      expect(res.status).toBe('unverified');
+      expect(res.data).toBeNull();
+      expect(mockState.getDocsImpl).not.toHaveBeenCalled();
+    });
+
+    it('rejects missing or mismatched raw.id across indicators, releases, revisions, and research_evidence while keeping valid matching IDs', async () => {
+      const user = makeMockUser('uid-strict-ids');
+      emitAuthState(user);
+
+      // Indicators
+      mockState.getDocsImpl.mockResolvedValueOnce(
+        makeSnapshot([
+          { id: 'ind-valid', data: { id: 'ind-valid', code: 'NFP' } },
+          { id: 'ind-missing', data: { code: 'CPI' } },
+          { id: 'ind-mismatch', data: { id: 'ind-other', code: 'PPI' } },
+        ]),
+      );
+      const indRes = await fetchOfficialIndicatorsReadOnly({ forceRefresh: true });
+      expect(indRes.status).toBe('ready');
+      if (indRes.status === 'ready') {
+        expect(indRes.data.map((d) => d.id)).toEqual(['ind-valid']);
+      }
+
+      // Economic releases
+      mockState.getDocsImpl.mockResolvedValueOnce(
+        makeSnapshot([
+          {
+            id: 'rel-valid',
+            data: {
+              id: 'rel-valid',
+              indicatorId: 'usd-nfp',
+              releaseStatus: 'released',
+              actualValue: 150,
+              revisedFromValue: null,
+              revisionNumber: 0,
+              scheduledReleaseUtc: makeTimestamp(1_700_000_000_000),
+            },
+          },
+          {
+            id: 'rel-missing',
+            data: {
+              indicatorId: 'usd-nfp',
+              releaseStatus: 'released',
+              actualValue: 160,
+              revisedFromValue: null,
+              revisionNumber: 0,
+              scheduledReleaseUtc: makeTimestamp(1_700_000_100_000),
+            },
+          },
+          {
+            id: 'rel-mismatch',
+            data: {
+              id: 'rel-spoofed',
+              indicatorId: 'usd-nfp',
+              releaseStatus: 'released',
+              actualValue: 170,
+              revisedFromValue: null,
+              revisionNumber: 0,
+              scheduledReleaseUtc: makeTimestamp(1_700_000_200_000),
+            },
+          },
+        ]),
+      );
+      const relRes = await fetchEconomicReleasesReadOnly({ forceRefresh: true });
+      expect(relRes.status).toBe('ready');
+      if (relRes.status === 'ready') {
+        expect(relRes.data.map((d) => d.id)).toEqual(['rel-valid']);
+      }
+
+      // Release revisions (also enforces matching releaseId)
+      mockState.getDocsImpl.mockResolvedValueOnce(
+        makeSnapshot([
+          {
+            id: 'rev-valid',
+            data: {
+              id: 'rev-valid',
+              releaseId: 'rel-parent',
+              revisionNumber: 1,
+              previousValue: 100,
+              newValue: 110,
+            },
+          },
+          {
+            id: 'rev-missing-id',
+            data: {
+              releaseId: 'rel-parent',
+              revisionNumber: 2,
+              previousValue: 110,
+              newValue: 120,
+            },
+          },
+          {
+            id: 'rev-mismatch-id',
+            data: {
+              id: 'rev-other',
+              releaseId: 'rel-parent',
+              revisionNumber: 3,
+              previousValue: 120,
+              newValue: 130,
+            },
+          },
+          {
+            id: 'rev-mismatch-release',
+            data: {
+              id: 'rev-mismatch-release',
+              releaseId: 'rel-different',
+              revisionNumber: 4,
+              previousValue: 130,
+              newValue: 140,
+            },
+          },
+        ]),
+      );
+      const revRes = await fetchReleaseRevisionsReadOnly('rel-parent', {
+        forceRefresh: true,
+      });
+      expect(revRes.status).toBe('ready');
+      if (revRes.status === 'ready') {
+        expect(revRes.data.map((d) => d.id)).toEqual(['rev-valid']);
+      }
+
+      // Research evidence
+      mockState.getDocsImpl.mockResolvedValueOnce(
+        makeSnapshot([
+          {
+            id: 'ev-valid',
+            data: {
+              id: 'ev-valid',
+              ownerUid: 'uid-strict-ids',
+              collectedUtc: makeTimestamp(1_700_000_000_000),
+            },
+          },
+          {
+            id: 'ev-missing',
+            data: {
+              ownerUid: 'uid-strict-ids',
+              collectedUtc: makeTimestamp(1_700_000_100_000),
+            },
+          },
+          {
+            id: 'ev-mismatch',
+            data: {
+              id: 'ev-other',
+              ownerUid: 'uid-strict-ids',
+              collectedUtc: makeTimestamp(1_700_000_200_000),
+            },
+          },
+        ]),
+      );
+      const evRes = await fetchResearchEvidenceReadOnly({ forceRefresh: true });
+      expect(evRes.status).toBe('ready');
+      if (evRes.status === 'ready') {
+        expect(evRes.data.map((d) => d.id)).toEqual(['ev-valid']);
+      }
+    });
+  });
 });

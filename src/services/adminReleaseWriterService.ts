@@ -464,6 +464,8 @@ function toExistingReleaseSnapshot(
   }
 
   if (
+    typeof raw.id !== 'string' ||
+    raw.id !== docId ||
     typeof raw.indicatorId !== 'string' ||
     typeof raw.indicatorCode !== 'string' ||
     typeof raw.referencePeriod !== 'string' ||
@@ -475,7 +477,7 @@ function toExistingReleaseSnapshot(
   }
 
   return {
-    id: typeof raw.id === 'string' ? raw.id : docId,
+    id: raw.id,
     indicatorId: raw.indicatorId,
     indicatorCode: raw.indicatorCode,
     referencePeriod: raw.referencePeriod,

@@ -791,4 +791,72 @@ describe('researchEvidenceService', () => {
 
     expect(mockSetDoc).not.toHaveBeenCalled();
   });
+
+  it('rejects missing or mismatched readback document id instead of synthesizing evidenceId (F-20)', async () => {
+    state.nextReadbackOverride = (path) => {
+      if (path === 'research_evidence/readback_missing_id') {
+        const docData: Record<string, unknown> = {
+          ownerUid: 'researcher-uid-1',
+          indicatorId: 'usd-nfp',
+          releaseId: null,
+          forecastId: null,
+          title: 'Missing ID Readback',
+          sourceName: 'BLS',
+          sourceUrl: 'https://www.bls.gov/cpi',
+          sourcePublishedUtc: null,
+          collectedUtc: MockTimestamp.fromMillis(state.serverNowMs),
+          excerpt: 'Should fail readback ID check.',
+          createdAt: MockTimestamp.fromMillis(state.serverNowMs),
+        };
+        return docData;
+      }
+      if (path === 'research_evidence/readback_wrong_id') {
+        return {
+          id: 'different_evidence_id',
+          ownerUid: 'researcher-uid-1',
+          indicatorId: 'usd-nfp',
+          releaseId: null,
+          forecastId: null,
+          title: 'Wrong ID Readback',
+          sourceName: 'BLS',
+          sourceUrl: 'https://www.bls.gov/cpi',
+          sourcePublishedUtc: null,
+          collectedUtc: MockTimestamp.fromMillis(state.serverNowMs),
+          excerpt: 'Should fail readback ID check.',
+          createdAt: MockTimestamp.fromMillis(state.serverNowMs),
+        };
+      }
+      return undefined;
+    };
+
+    const missingIdRes = await createResearchEvidence({
+      evidenceId: 'readback_missing_id',
+      indicatorId: 'usd-nfp',
+      title: 'Missing ID Readback',
+      sourceName: 'BLS',
+      sourceUrl: 'https://www.bls.gov/cpi',
+      excerpt: 'Should fail readback ID check.',
+    });
+    expect(missingIdRes.ok).toBe(false);
+    if (!missingIdRes.ok) {
+      expect(missingIdRes.reason).toBe('verification_failed');
+      expect(missingIdRes.committed).toBe('unverified');
+    }
+
+    const wrongIdRes = await createResearchEvidence({
+      evidenceId: 'readback_wrong_id',
+      indicatorId: 'usd-nfp',
+      title: 'Wrong ID Readback',
+      sourceName: 'BLS',
+      sourceUrl: 'https://www.bls.gov/cpi',
+      excerpt: 'Should fail readback ID check.',
+    });
+    expect(wrongIdRes.ok).toBe(false);
+    if (!wrongIdRes.ok) {
+      expect(wrongIdRes.reason).toBe('verification_failed');
+      expect(wrongIdRes.committed).toBe('unverified');
+    }
+
+    expect(mockClearMacroReadSessionCache).not.toHaveBeenCalled();
+  });
 });
