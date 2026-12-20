@@ -28,9 +28,7 @@ service cloud.firestore {
 
     function isValidId(id) {
       return id is string
-        && id.size() >= 1
-        && id.size() <= 128
-        && id.matches('^[a-zA-Z0-9_\\-]+$');
+        && id.matches('^[a-zA-Z0-9_\\-]{1,128}$');
     }
 
     function isAdmin() {
@@ -279,12 +277,16 @@ service cloud.firestore {
         && (prevSnap.priceAt4h == null || nextSnap.priceAt4h == prevSnap.priceAt4h);
     }
 
-    function hasValidEvaluationSources(evalData, forecastData, releaseData) {
+    function hasValidBaseEvaluationSources(evalData, forecastData, releaseData) {
       return forecastData.lockState == 'locked'
         && forecastData.indicatorId == evalData.indicatorId
         && releaseData.indicatorId == evalData.indicatorId
         && forecastData.referencePeriod == releaseData.referencePeriod
-        && (forecastData.releaseId == null || forecastData.releaseId == evalData.releaseId)
+        && (forecastData.releaseId == null || forecastData.releaseId == evalData.releaseId);
+    }
+
+    function hasValidEvaluationSources(evalData, forecastData, releaseData) {
+      return hasValidBaseEvaluationSources(evalData, forecastData, releaseData)
         && (
           !(evalData.economicOutcome in ['correct', 'incorrect'])
           || (releaseData.actualValue != null && forecastData.forecastValue != null)
@@ -353,6 +355,25 @@ service cloud.firestore {
         && val <= expected + tol;
     }
 
+    function hasValidPersonalInconclusiveEcon(status, actual, forecastVal, low, high, err) {
+      let badRange = (low == null) != (high == null)
+        || (low != null && high != null && low > high);
+      return (forecastVal == null || actual == null || status == 'missing' || badRange)
+        && (
+          (
+            (forecastVal == null || actual == null || status in ['scheduled', 'missing'])
+            && err == null
+          )
+          || (
+            forecastVal is number
+            && actual is number
+            && status in ['released', 'revised']
+            && badRange
+            && matchesDifference(err, actual, forecastVal, 0.000001)
+          )
+        );
+    }
+
     // Economic rules preserve unpersisted caller-selected pointTolerance (>= 0) on point-only
     // forecasts when actual != forecast, while enforcing exact error math, range outcomes,
     // exact point matches, half/inverted-range rejection, and release status consistency.
@@ -364,33 +385,9 @@ service cloud.firestore {
       let low = forecastData.forecastRangeLow;
       let high = forecastData.forecastRangeHigh;
       let err = evalData.economicErrorAmount;
-      let isReleased = status in ['released', 'revised'];
-      let badRange = (low == null) != (high == null)
-        || (low != null && high != null && low > high);
       return (
-        outcome == 'pending'
-        && status == 'scheduled'
-        && actual == null
-        && err == null
-      ) || (
-        outcome == 'inconclusive'
-        && (forecastVal == null || actual == null || status == 'missing' || badRange)
-        && (
-          (
-            (forecastVal == null || actual == null || status in ['scheduled', 'missing'])
-            && err == null
-          )
-          || (
-            forecastVal is number
-            && actual is number
-            && isReleased
-            && badRange
-            && matchesDifference(err, actual, forecastVal, 0.000001)
-          )
-        )
-      ) || (
         outcome in ['correct', 'incorrect']
-        && isReleased
+        && status in ['released', 'revised']
         && actual is number
         && forecastVal is number
         && matchesDifference(err, actual, forecastVal, 0.000001)
@@ -413,6 +410,14 @@ service cloud.firestore {
             )
           )
         )
+      ) || (
+        outcome == 'pending'
+        && status == 'scheduled'
+        && actual == null
+        && err == null
+      ) || (
+        outcome == 'inconclusive'
+        && hasValidPersonalInconclusiveEcon(status, actual, forecastVal, low, high, err)
       );
     }
 
@@ -460,87 +465,127 @@ service cloud.firestore {
       );
     }
 
-    function hasValidPersonalSnapshotHorizonEvaluation(evalData, forecastData, releaseData, snapData, dur) {
-      let outcome = evalData.usdReactionOutcome;
+    function hasValidNonPendingSnapshotHorizon(evalData, forecastData, releaseData, snapData, outcome) {
+      let dur = horizonDuration(evalData.evaluationHorizon);
       let pRel = snapData.priceAtRelease;
       let pHorizon = snapPriceForHorizon(snapData, evalData.evaluationHorizon);
-      return snapData.releaseId == evalData.releaseId
-        && snapData.indicatorId == evalData.indicatorId
+      return isDurationElapsedFrom(snapData.releaseTimestampUtc, dur)
+        && isReleaseScheduledDurationElapsed(releaseData, dur)
         && (
           (
-            !(outcome in ['correct', 'incorrect'])
-            && evalData.usdHorizonChangePct == null
-            && (
-              outcome == 'pending'
-              || (
-                isDurationElapsedFrom(snapData.releaseTimestampUtc, dur)
-                && isReleaseScheduledDurationElapsed(releaseData, dur)
-                && hasValidSnapshotInconclusivePrices(evalData, snapData, pRel, pHorizon)
-              )
-            )
-          )
-          || (
             outcome in ['correct', 'incorrect']
-            && isDurationElapsedFrom(snapData.releaseTimestampUtc, dur)
-            && isReleaseScheduledDurationElapsed(releaseData, dur)
             && hasValidUsdPriceChangeScore(evalData, forecastData, pRel, pHorizon)
+          ) || (
+            outcome == 'inconclusive'
+            && evalData.usdHorizonChangePct == null
+            && hasValidSnapshotInconclusivePrices(evalData, snapData, pRel, pHorizon)
           )
         );
     }
 
-    function evalPersonalSnapshot(evalData, forecastData, releaseData, snapPath, dur, requireOwner) {
-      let snapData = get(snapPath).data;
-      return (!requireOwner || snapData.ownerUid == request.auth.uid)
-        && hasValidPersonalSnapshotHorizonEvaluation(evalData, forecastData, releaseData, snapData, dur);
+    function hasValidPersonalSnapshotHorizonEvaluation(evalData, forecastData, releaseData, snapData) {
+      let outcome = evalData.usdReactionOutcome;
+      return snapData.releaseId == evalData.releaseId
+        && snapData.indicatorId == evalData.indicatorId
+        && (
+          (
+            outcome in ['correct', 'incorrect', 'inconclusive']
+            && hasValidNonPendingSnapshotHorizon(evalData, forecastData, releaseData, snapData, outcome)
+          ) || (
+            outcome == 'pending'
+            && evalData.usdHorizonChangePct == null
+          )
+        );
     }
 
-    function hasValidPersonalSnapshotRef(evalData, forecastData, releaseData, dur) {
+    function evalSharedPersonalSnapshot(evalData, forecastData, releaseData, snapPath) {
+      return exists(snapPath)
+        && hasValidPersonalSnapshotHorizonEvaluation(
+          evalData,
+          forecastData,
+          releaseData,
+          get(snapPath).data
+        );
+    }
+
+    function evalOwnedPersonalSnapshotData(evalData, forecastData, releaseData, snapData) {
+      return snapData.ownerUid == request.auth.uid
+        && hasValidPersonalSnapshotHorizonEvaluation(evalData, forecastData, releaseData, snapData);
+    }
+
+    function evalOwnedPersonalSnapshot(evalData, forecastData, releaseData, snapPath) {
+      return exists(snapPath)
+        && evalOwnedPersonalSnapshotData(
+          evalData,
+          forecastData,
+          releaseData,
+          get(snapPath).data
+        );
+    }
+
+    function hasValidPersonalSnapshotRef(evalData, forecastData, releaseData) {
       let snapId = evalData.snapshotId;
-      let sharedPath = /databases/$(database)/documents/shared_market_snapshots/$(snapId);
-      let personalPath = /databases/$(database)/documents/personal_market_snapshots/$(snapId);
       return (
         evalData.snapshotSource == 'shared'
-        && exists(sharedPath)
-        && evalPersonalSnapshot(evalData, forecastData, releaseData, sharedPath, dur, false)
+        && evalSharedPersonalSnapshot(
+          evalData,
+          forecastData,
+          releaseData,
+          /databases/$(database)/documents/shared_market_snapshots/$(snapId)
+        )
       ) || (
         evalData.snapshotSource == 'personal'
-        && exists(personalPath)
-        && evalPersonalSnapshot(evalData, forecastData, releaseData, personalPath, dur, true)
+        && evalOwnedPersonalSnapshot(
+          evalData,
+          forecastData,
+          releaseData,
+          /databases/$(database)/documents/personal_market_snapshots/$(snapId)
+        )
       );
     }
 
     function hasValidPersonalUsdReaction(evalData, forecastData, releaseData) {
-      let dur = horizonDuration(evalData.evaluationHorizon);
-      let outcome = evalData.usdReactionOutcome;
       return (
+        evalData.snapshotId != null
+        && hasValidPersonalSnapshotRef(evalData, forecastData, releaseData)
+      ) || (
         evalData.snapshotId == null
-        && outcome in ['pending', 'inconclusive']
         && evalData.usdHorizonChangePct == null
         && (
-          outcome == 'pending'
-          || isReleaseAnchorDurationElapsed(releaseData, dur)
+          evalData.usdReactionOutcome == 'pending'
+          || (
+            evalData.usdReactionOutcome == 'inconclusive'
+            && isReleaseAnchorDurationElapsed(releaseData, horizonDuration(evalData.evaluationHorizon))
+          )
         )
-      ) || (
-        evalData.snapshotId != null
-        && hasValidPersonalSnapshotRef(evalData, forecastData, releaseData, dur)
       );
     }
 
+    function hasExactEvaluationKeys(data) {
+      let keys = data.keys();
+      return keys.size() == 17
+        && keys.hasAll([
+          'id', 'ownerUid', 'forecastId', 'releaseId', 'snapshotSource',
+          'snapshotId', 'indicatorId', 'evaluationHorizon',
+          'economicOutcome', 'usdReactionOutcome', 'economicErrorAmount',
+          'usdHorizonChangePct', 'verificationTier', 'evaluationSource',
+          'evaluatedAt', 'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidPersonalEvaluationBase(data) {
+      return hasExactEvaluationKeys(data)
+        && isValidId(data.forecastId)
+        && isValidId(data.releaseId)
+        && data.snapshotSource in ['shared', 'personal']
+        && (data.snapshotId == null || isValidId(data.snapshotId))
+        && data.evaluationHorizon in ['15m', '30m', '1h', '4h']
+        && data.verificationTier == 'personal_unverified'
+        && data.evaluationSource == 'client_browser';
+    }
+
     function isValidEvaluationRecord(data, expectedTier, expectedSource) {
-      return data.keys().hasAll([
-          'id', 'ownerUid', 'forecastId', 'releaseId', 'snapshotSource',
-          'snapshotId', 'indicatorId', 'evaluationHorizon',
-          'economicOutcome', 'usdReactionOutcome', 'economicErrorAmount',
-          'usdHorizonChangePct', 'verificationTier', 'evaluationSource',
-          'evaluatedAt', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'ownerUid', 'forecastId', 'releaseId', 'snapshotSource',
-          'snapshotId', 'indicatorId', 'evaluationHorizon',
-          'economicOutcome', 'usdReactionOutcome', 'economicErrorAmount',
-          'usdHorizonChangePct', 'verificationTier', 'evaluationSource',
-          'evaluatedAt', 'createdAt', 'updatedAt'
-        ])
+      return hasExactEvaluationKeys(data)
         && isValidId(data.id)
         && isValidId(data.ownerUid)
         && isValidId(data.forecastId)
@@ -964,7 +1009,7 @@ service cloud.firestore {
       let releaseData = get(releasePath).data;
       return forecastData.ownerUid == request.auth.uid
         && isCanonicalPersonalEvaluationId(evalData, releaseData)
-        && hasValidEvaluationSources(evalData, forecastData, releaseData)
+        && hasValidBaseEvaluationSources(evalData, forecastData, releaseData)
         && hasValidPersonalEconomicEvaluation(evalData, forecastData, releaseData)
         && hasValidPersonalUsdReaction(evalData, forecastData, releaseData);
     }
@@ -981,7 +1026,7 @@ service cloud.firestore {
       let evalData = request.resource.data;
       return isVerifiedUser()
         && isValidId(evaluationId)
-        && isValidEvaluationRecord(evalData, 'personal_unverified', 'client_browser')
+        && isValidPersonalEvaluationBase(evalData)
         && evalData.id == evaluationId
         && evalData.ownerUid == request.auth.uid
         && evalData.createdAt == request.time

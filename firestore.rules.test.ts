@@ -2072,6 +2072,7 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       const recentReleaseUtc = Timestamp.fromMillis(Date.now() - 5 * 60_000); // 5m ago (< 15m horizon)
 
       const pointExactForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-point-exact`;
+      const pointMissForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-point-miss`;
       const halfRangeForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-half-range`;
       const invertedRangeForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-inv-range`;
       const flatBullishForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-flat-bull`;
@@ -2101,6 +2102,25 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
           usdDirectionPrediction: 'bullish',
           usdPairScope: 'DXY',
           confidenceNote: 'Exact point match test.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'pre_release_forecasts', pointMissForecastId), {
+          id: pointMissForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 190,
+          forecastRangeLow: null,
+          forecastRangeHigh: null,
+          economicBias: 'below_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'Point-only miss forecast test.',
           lockState: 'locked',
           createdAt: fixedPast,
           updatedAt: fixedPast,
@@ -2445,7 +2465,7 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         ),
       );
 
-      // 5. Point forecast exact match (215 == 215) cannot be marked 'incorrect'
+      // 5. Point forecast exact match (215 == 215) cannot be marked 'incorrect'; point miss (190 vs 215) succeeds 'incorrect'
       await assertFails(
         setDoc(
           doc(userADb, 'personal_evaluations', `${pointExactForecastId}__rev0__15m`),
@@ -2465,6 +2485,70 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
             forecastId: pointExactForecastId,
             economicOutcome: 'correct',
             economicErrorAmount: 0,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${pointMissForecastId}__rev0__15m`),
+          baseEval({
+            id: `${pointMissForecastId}__rev0__15m`,
+            forecastId: pointMissForecastId,
+            economicOutcome: 'maybe',
+            economicErrorAmount: 25,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${pointMissForecastId}__rev0__15m`),
+          baseEval({
+            id: `${pointMissForecastId}__rev0__15m`,
+            forecastId: pointMissForecastId,
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 25,
+            tampered: true,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${pointMissForecastId}__rev0__15m`),
+          baseEval({
+            id: `${pointMissForecastId}__rev0__15m`,
+            forecastId: pointMissForecastId,
+            economicOutcome: 'incorrect',
+            economicErrorAmount: '25',
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${pointMissForecastId}__rev0__15m`),
+          baseEval({
+            id: `${pointMissForecastId}__rev0__15m`,
+            forecastId: pointMissForecastId,
+            snapshotSource: 'personal',
+            snapshotId: PERSONAL_SNAPSHOT_A_ID,
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 25,
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 2.0,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${pointMissForecastId}__rev0__15m`),
+          baseEval({
+            id: `${pointMissForecastId}__rev0__15m`,
+            forecastId: pointMissForecastId,
+            snapshotSource: 'personal',
+            snapshotId: PERSONAL_SNAPSHOT_A_ID,
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 25,
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 0.459,
           }),
         ),
       );
@@ -2749,6 +2833,40 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
             evaluationHorizon: '4h',
             usdReactionOutcome: 'correct',
             usdHorizonChangePct: 1.0,
+          }),
+        ),
+      );
+      // Absolute worst-case expression path: point-only 'incorrect' + 4h owned personal snapshot
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${pointMissForecastId}__rev0__4h`),
+          baseEval({
+            id: `${pointMissForecastId}__rev0__4h`,
+            forecastId: pointMissForecastId,
+            snapshotSource: 'personal',
+            snapshotId: full4hPersonalSnapId,
+            evaluationHorizon: '4h',
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 25,
+            usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 1.0,
+          }),
+        ),
+      );
+      // Owned personal snapshot with pending outcome succeeds (skips duration calculation while enforcing ownership/links)
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${pointMissForecastId}__rev0__30m`),
+          baseEval({
+            id: `${pointMissForecastId}__rev0__30m`,
+            forecastId: pointMissForecastId,
+            snapshotSource: 'personal',
+            snapshotId: PERSONAL_SNAPSHOT_A_ID,
+            evaluationHorizon: '30m',
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 25,
+            usdReactionOutcome: 'pending',
+            usdHorizonChangePct: null,
           }),
         ),
       );
