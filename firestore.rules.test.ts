@@ -4652,6 +4652,378 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
       await assertFails(deleteDoc(doc(userBDb, 'research_evidence', evidenceId)));
     });
+
+    it('enforces Priority 4 Research Evidence URL hardening, timestamps, link integrity, non-blank text, and shared URL regressions', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const userBDb = verifiedAuth(USER_B_UID, 'userb@example.com').firestore();
+      const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
+
+      const cpiReleaseId = 'usd-cpi-core__2026-11';
+      const userAForecastNfpId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-p4`;
+      const userAForecastCpiId = `${USER_A_UID}__${INDICATOR_CPI_ID}__2099-01-p4`;
+      const userBForecastNfpId = `${USER_B_UID}__${INDICATOR_ID}__2099-01-p4`;
+      const fixedPast = Timestamp.fromDate(new Date('2026-11-01T12:00:00Z'));
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'economic_releases', cpiReleaseId), {
+          id: cpiReleaseId,
+          indicatorId: INDICATOR_CPI_ID,
+          indicatorCode: 'CPI-CORE',
+          referencePeriod: '2026-11',
+          scheduledReleaseUtc: Timestamp.fromDate(new Date('2026-11-12T13:30:00Z')),
+          sourcePublishedUtc: null,
+          collectedUtc: null,
+          actualValue: null,
+          revisedFromValue: null,
+          revisionNumber: 0,
+          latestRevisionId: null,
+          unitLabel: '% Change (MoM)',
+          releaseStatus: 'scheduled',
+          sourceUrl: null,
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+        });
+        await setDoc(doc(db, 'pre_release_forecasts', userAForecastNfpId), {
+          id: userAForecastNfpId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_FUTURE_ID,
+          referencePeriod: '2099-01',
+          forecastValue: 205,
+          forecastRangeLow: 190,
+          forecastRangeHigh: 220,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'NFP draft for Priority 4 link tests.',
+          lockState: 'draft',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: null,
+        });
+        await setDoc(doc(db, 'pre_release_forecasts', userAForecastCpiId), {
+          id: userAForecastCpiId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_CPI_ID,
+          releaseId: RELEASE_FUTURE_CPI_ID,
+          referencePeriod: '2099-01',
+          forecastValue: 0.2,
+          forecastRangeLow: 0.1,
+          forecastRangeHigh: 0.3,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'neutral',
+          usdPairScope: 'DXY',
+          confidenceNote: 'CPI draft for Priority 4 mismatch tests.',
+          lockState: 'draft',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: null,
+        });
+        await setDoc(doc(db, 'pre_release_forecasts', userBForecastNfpId), {
+          id: userBForecastNfpId,
+          ownerUid: USER_B_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_FUTURE_ID,
+          referencePeriod: '2099-01',
+          forecastValue: 195,
+          forecastRangeLow: 180,
+          forecastRangeHigh: 210,
+          economicBias: 'below_consensus',
+          usdDirectionPrediction: 'bearish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'User B NFP draft.',
+          lockState: 'draft',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: null,
+        });
+      });
+
+      const baseEvidence = (
+        id: string,
+        overrides: Record<string, unknown> = {},
+      ) => ({
+        id,
+        ownerUid: USER_A_UID,
+        indicatorId: INDICATOR_ID,
+        releaseId: RELEASE_FUTURE_ID,
+        forecastId: userAForecastNfpId,
+        title: 'Pre-Release Payroll Notes',
+        sourceName: 'Bureau of Labor Statistics',
+        sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+        sourcePublishedUtc: null,
+        collectedUtc: serverTimestamp(),
+        excerpt: 'Claims data steady heading into the payroll survey week.',
+        createdAt: serverTimestamp(),
+        ...overrides,
+      });
+
+      // 1. Reject spoofed, userinfo, whitespace/control, localhost, IP literal, invalid host, and non-standard port URLs
+      const badUrls = [
+        'https://bls.gov@evil.example/fake',
+        'https://user:pass@www.bls.gov/cpi',
+        'https://@www.bls.gov/cpi',
+        'https://localhost/cpi',
+        'https://sub.localhost/cpi',
+        'https://LOCALHOST/cpi',
+        'https://printer.local/cpi',
+        'https://127.0.0.1/cpi',
+        'https://[::1]/cpi',
+        'https://www.bls.gov:8443/cpi',
+        'https://www.bls.gov:80/cpi',
+        'https://www.bls.gov/path with space',
+        'https://www.bls.gov/path\nline',
+        'https://   ',
+        'https://bls..gov/cpi',
+        'https://-bls.gov/cpi',
+        'http://www.bls.gov/cpi',
+      ];
+      for (let i = 0; i < badUrls.length; i += 1) {
+        const id = `ev_bad_url_${i}`;
+        await assertFails(
+          setDoc(
+            doc(userADb, 'research_evidence', id),
+            baseEvidence(id, { sourceUrl: badUrls[i] }),
+          ),
+        );
+      }
+
+      // 2. Accept valid official agency, regional Fed, :443, and general external HTTPS URLs
+      const goodUrls = [
+        'https://www.bls.gov/news.release/empsit.nr0.htm',
+        'https://www.clevelandfed.org/indicators-and-data/inflation-nowcasting',
+        'https://fred.stlouisfed.org:443/series/PAYEMS',
+        'https://www.reuters.com/markets/us/',
+      ];
+      for (let i = 0; i < goodUrls.length; i += 1) {
+        const id = `ev_good_url_${i}`;
+        await assertSucceeds(
+          setDoc(
+            doc(userADb, 'research_evidence', id),
+            baseEvidence(id, { sourceUrl: goodUrls[i] }),
+          ),
+        );
+      }
+
+      // 3. Reject backdated/future collectedUtc and future sourcePublishedUtc; accept past published timestamp
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_backdated_collected'),
+          baseEvidence('ev_backdated_collected', {
+            collectedUtc: Timestamp.fromDate(new Date('2020-01-01T00:00:00Z')),
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_future_collected'),
+          baseEvidence('ev_future_collected', {
+            collectedUtc: Timestamp.fromMillis(Date.now() + 3_600_000),
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_future_published'),
+          baseEvidence('ev_future_published', {
+            sourcePublishedUtc: Timestamp.fromMillis(Date.now() + 86_400_000),
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_past_published'),
+          baseEvidence('ev_past_published', {
+            sourcePublishedUtc: Timestamp.fromDate(new Date('2026-11-05T13:30:00Z')),
+          }),
+        ),
+      );
+
+      // 4. Reject whitespace-only title, sourceName, and excerpt; allow multiline non-blank excerpt
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_blank_title'),
+          baseEvidence('ev_blank_title', { title: '   \t\n ' }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_blank_source'),
+          baseEvidence('ev_blank_source', { sourceName: '   ' }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_blank_excerpt'),
+          baseEvidence('ev_blank_excerpt', { excerpt: '\n   \t\n' }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_multiline_excerpt'),
+          baseEvidence('ev_multiline_excerpt', {
+            excerpt: '\nLine 1 observation\nLine 2 observation\n',
+          }),
+        ),
+      );
+
+      // 5. Reject missing, cross-user, and mismatched release/forecast links
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_missing_release'),
+          baseEvidence('ev_missing_release', {
+            releaseId: 'usd-nfp__1999-01',
+            forecastId: null,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_mismatched_release_ind'),
+          baseEvidence('ev_mismatched_release_ind', {
+            releaseId: cpiReleaseId,
+            forecastId: null,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_missing_forecast'),
+          baseEvidence('ev_missing_forecast', {
+            releaseId: null,
+            forecastId: `${USER_A_UID}__nonexistent_fc`,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_foreign_forecast'),
+          baseEvidence('ev_foreign_forecast', {
+            releaseId: null,
+            forecastId: userBForecastNfpId,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_mismatched_forecast_ind'),
+          baseEvidence('ev_mismatched_forecast_ind', {
+            releaseId: null,
+            forecastId: userAForecastCpiId,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'research_evidence', 'ev_mismatched_forecast_rel'),
+          baseEvidence('ev_mismatched_forecast_rel', {
+            releaseId: RELEASE_ID,
+            forecastId: userAForecastNfpId,
+          }),
+        ),
+      );
+
+      // 6. Verify cross-user isolation and immutability on newly created evidence
+      await assertFails(getDoc(doc(userBDb, 'research_evidence', 'ev_good_url_0')));
+      await assertFails(
+        updateDoc(doc(userADb, 'research_evidence', 'ev_good_url_0'), {
+          title: 'Mutated Title',
+        }),
+      );
+      await assertFails(deleteDoc(doc(userADb, 'research_evidence', 'ev_good_url_0')));
+
+      // 7. Regression: hardened isValidHttpsUrl also protects economic_releases, revisions, and market snapshots
+      await assertFails(
+        updateDoc(doc(adminDb, 'economic_releases', RELEASE_MISSING_ACTUAL_ID), {
+          actualValue: 201,
+          sourcePublishedUtc: Timestamp.fromDate(new Date('2026-12-04T13:30:00Z')),
+          collectedUtc: serverTimestamp(),
+          releaseStatus: 'released',
+          sourceUrl: 'https://bls.gov@evil.example/empsit',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      const badRevPublishedAt = Timestamp.fromDate(new Date('2026-12-04T13:30:00Z'));
+      const badRevBatch = writeBatch(adminDb);
+      badRevBatch.update(doc(adminDb, 'economic_releases', RELEASE_ID), {
+        actualValue: 212,
+        revisedFromValue: 215,
+        revisionNumber: 1,
+        latestRevisionId: 'rev-bad-url',
+        releaseStatus: 'revised',
+        sourcePublishedUtc: badRevPublishedAt,
+        collectedUtc: serverTimestamp(),
+        sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+        updatedAt: serverTimestamp(),
+      });
+      badRevBatch.set(doc(adminDb, 'economic_releases', RELEASE_ID, 'revisions', 'rev-bad-url'), {
+        id: 'rev-bad-url',
+        releaseId: RELEASE_ID,
+        indicatorId: INDICATOR_ID,
+        revisionNumber: 1,
+        previousValue: 215,
+        newValue: 212,
+        sourcePublishedUtc: badRevPublishedAt,
+        collectedUtc: serverTimestamp(),
+        sourceUrl: 'https://bls.gov@evil.example/revision',
+        revisionNote: 'Spoofed revision source URL should be rejected.',
+        createdAt: serverTimestamp(),
+      });
+      await assertFails(badRevBatch.commit());
+      await assertFails(
+        setDoc(doc(adminDb, 'shared_market_snapshots', `${RELEASE_ID}__BADPORT`), {
+          id: `${RELEASE_ID}__BADPORT`,
+          ownerUid: null,
+          releaseId: RELEASE_ID,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'GBPUSD',
+          verificationStatus: 'admin_verified',
+          sourceName: 'Bad Port Feed',
+          sourceUrl: 'https://example.org:8443/feed',
+          releaseTimestampUtc: Timestamp.fromDate(new Date('2026-11-06T13:30:00Z')),
+          collectedUtc: serverTimestamp(),
+          priceAtRelease: 1.29,
+          priceAt15m: null,
+          priceAt30m: null,
+          priceAt1h: null,
+          priceAt4h: null,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_market_snapshots', `${USER_A_UID}__${RELEASE_ID}__BADHOST`), {
+          id: `${USER_A_UID}__${RELEASE_ID}__BADHOST`,
+          ownerUid: USER_A_UID,
+          releaseId: RELEASE_ID,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'EURUSD',
+          verificationStatus: 'personal_unverified',
+          sourceName: 'Bad Host Feed',
+          sourceUrl: 'https://127.0.0.1/feed',
+          releaseTimestampUtc: Timestamp.fromDate(new Date('2026-11-06T13:30:00Z')),
+          collectedUtc: serverTimestamp(),
+          priceAtRelease: 1.08,
+          priceAt15m: null,
+          priceAt30m: null,
+          priceAt1h: null,
+          priceAt4h: null,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        updateDoc(doc(adminDb, 'economic_releases', RELEASE_MISSING_ACTUAL_ID), {
+          actualValue: 201,
+          sourcePublishedUtc: Timestamp.fromDate(new Date('2026-12-04T13:30:00Z')),
+          collectedUtc: serverTimestamp(),
+          releaseStatus: 'released',
+          sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    });
   });
 });
 

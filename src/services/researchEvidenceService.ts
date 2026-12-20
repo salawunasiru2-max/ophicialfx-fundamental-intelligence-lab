@@ -464,6 +464,16 @@ export async function createResearchEvidence(
           evidenceId,
         );
       }
+      const releaseData = releaseSnap.data() as
+        | { indicatorId?: unknown }
+        | undefined;
+      if (releaseData?.indicatorId !== payload.indicatorId) {
+        return evidenceFailure(
+          'validation_error',
+          `Economic release "${payload.releaseId}" does not match indicator "${payload.indicatorId}".`,
+          evidenceId,
+        );
+      }
     }
 
     if (payload.forecastId !== null) {
@@ -484,12 +494,29 @@ export async function createResearchEvidence(
         );
       }
       const forecastData = matchedForecastDoc.data() as
-        | { ownerUid?: unknown }
+        | { ownerUid?: unknown; indicatorId?: unknown; releaseId?: unknown }
         | undefined;
       if (forecastData?.ownerUid !== ownerUid) {
         return evidenceFailure(
           'ownership_mismatch',
           `Pre-release forecast "${payload.forecastId}" does not belong to the authenticated researcher.`,
+          evidenceId,
+        );
+      }
+      if (forecastData?.indicatorId !== payload.indicatorId) {
+        return evidenceFailure(
+          'validation_error',
+          `Pre-release forecast "${payload.forecastId}" does not match indicator "${payload.indicatorId}".`,
+          evidenceId,
+        );
+      }
+      if (
+        payload.releaseId !== null &&
+        forecastData?.releaseId !== payload.releaseId
+      ) {
+        return evidenceFailure(
+          'validation_error',
+          `Pre-release forecast "${payload.forecastId}" is linked to a different release than "${payload.releaseId}".`,
           evidenceId,
         );
       }

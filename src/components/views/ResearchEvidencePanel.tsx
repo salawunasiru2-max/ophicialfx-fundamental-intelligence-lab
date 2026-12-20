@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { Timestamp } from 'firebase/firestore';
 import { USD_INDICATOR_REGISTRY } from '../../data/usdIndicatorRegistry';
-import { validateHttpsSourceUrl } from '../../services/adminReleasePayloadBuilder';
+import { classifyResearchSourceUrl } from '../../services/adminReleasePayloadBuilder';
 import type { ReadFailureStatus } from '../../services/firestoreMacroReadService';
 import {
   formatUtcMsToEasternReleaseTime,
@@ -522,7 +522,7 @@ export function ResearchEvidencePanel({
               </h3>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-neutral-600 dark:text-neutral-400">
-              Record private, immutable supporting research notes with verified HTTPS citations. Unknown publication timestamps stay null.
+              Record private, immutable supporting research notes with HTTPS source links. Domain matching does not verify webpage contents, and unknown publication timestamps stay null.
             </p>
           </div>
 
@@ -798,6 +798,26 @@ export function ResearchEvidencePanel({
                       {validation.built.payload.sourceUrl}
                     </dd>
                   </div>
+                  {(() => {
+                    const previewClass = classifyResearchSourceUrl(
+                      validation.built.payload.sourceUrl,
+                    );
+                    return (
+                      <div className="break-words">
+                        <dt className="inline text-neutral-400">
+                          Source Class:{' '}
+                        </dt>
+                        <dd className="inline">
+                          {previewClass.label}
+                          {previewClass.hostname
+                            ? ` (${previewClass.hostname})`
+                            : ''}
+                          {' — '}
+                          {previewClass.disclaimer}
+                        </dd>
+                      </div>
+                    );
+                  })()}
                 </dl>
 
                 <div className="flex flex-col gap-2 pt-1 sm:flex-row">
@@ -1080,8 +1100,12 @@ export function ResearchEvidencePanel({
                       const collectedFormatted = formatDualTimestamp(
                         timestampToMillis(item.collectedUtc),
                       );
-                      const validUrlRes = validateHttpsSourceUrl(item.sourceUrl);
-                      const safeHref = validUrlRes.ok ? validUrlRes.data : null;
+                      const urlClassification = classifyResearchSourceUrl(
+                        item.sourceUrl,
+                      );
+                      const safeHref = urlClassification.ok
+                        ? urlClassification.normalizedUrl
+                        : null;
 
                       return (
                         <article
@@ -1143,17 +1167,44 @@ export function ResearchEvidencePanel({
                             )}
                           </div>
 
-                          <div className="pt-0.5 text-xs">
+                          <div className="space-y-1 pt-0.5 text-xs">
                             {safeHref ? (
-                              <a
-                                href={safeHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex min-h-[44px] items-center gap-1.5 break-all font-mono text-xs text-amber-700 underline hover:text-amber-800 focus-visible:outline-2 focus-visible:outline-amber-500 dark:text-amber-400 dark:hover:text-amber-300"
-                              >
-                                <span>Open Verified HTTPS Source</span>
-                                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                              </a>
+                              <>
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px]">
+                                  <span
+                                    className={
+                                      urlClassification.category ===
+                                      'official_domain'
+                                        ? 'font-semibold text-amber-800 dark:text-amber-300'
+                                        : 'font-semibold text-neutral-700 dark:text-neutral-300'
+                                    }
+                                  >
+                                    {urlClassification.label}
+                                  </span>
+                                  {urlClassification.hostname && (
+                                    <span className="break-all text-neutral-500 dark:text-neutral-400">
+                                      ({urlClassification.hostname})
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                  {urlClassification.disclaimer}
+                                </p>
+                                <a
+                                  href={safeHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex min-h-[44px] items-center gap-1.5 break-all font-mono text-xs text-amber-700 underline hover:text-amber-800 focus-visible:outline-2 focus-visible:outline-amber-500 dark:text-amber-400 dark:hover:text-amber-300"
+                                >
+                                  <span>
+                                    {urlClassification.category ===
+                                    'official_domain'
+                                      ? 'Open Official Domain Match'
+                                      : 'Open External HTTPS Source'}
+                                  </span>
+                                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                                </a>
+                              </>
                             ) : (
                               <span className="font-mono text-[11px] text-rose-700 dark:text-rose-400">
                                 Source link blocked (unsafe or invalid HTTPS URL)

@@ -218,6 +218,7 @@ function seedBaseReferences(): void {
     id: 'researcher-uid-1__usd-nfp__2026-10',
     ownerUid: 'researcher-uid-1',
     indicatorId: 'usd-nfp',
+    releaseId: 'usd-nfp__2026-10',
     referencePeriod: '2026-10',
     lockState: 'draft',
   });
@@ -718,5 +719,76 @@ describe('researchEvidenceService', () => {
     expect(mockGetDocsFromServer.mock.calls[0][0].filters).toEqual([
       { field: 'ownerUid', value: 'researcher-uid-1' },
     ]);
+  });
+
+  it('rejects release/forecast indicatorId mismatches and forecast/release mismatches before writing', async () => {
+    docs.set('economic_releases/usd-cpi-headline__2026-10', {
+      id: 'usd-cpi-headline__2026-10',
+      indicatorId: 'usd-cpi-headline',
+      referencePeriod: '2026-10',
+      releaseStatus: 'scheduled',
+    });
+    docs.set('pre_release_forecasts/researcher-uid-1__usd-cpi-headline__2026-10', {
+      id: 'researcher-uid-1__usd-cpi-headline__2026-10',
+      ownerUid: 'researcher-uid-1',
+      indicatorId: 'usd-cpi-headline',
+      releaseId: 'usd-cpi-headline__2026-10',
+      referencePeriod: '2026-10',
+      lockState: 'draft',
+    });
+    docs.set('economic_releases/usd-nfp__2026-11', {
+      id: 'usd-nfp__2026-11',
+      indicatorId: 'usd-nfp',
+      referencePeriod: '2026-11',
+      releaseStatus: 'scheduled',
+    });
+
+    // Release indicator mismatch
+    const relMismatch = await createResearchEvidence({
+      indicatorId: 'usd-nfp',
+      releaseId: 'usd-cpi-headline__2026-10',
+      title: 'Mismatched Release',
+      sourceName: 'BLS',
+      sourceUrl: 'https://www.bls.gov/cpi',
+      excerpt: 'Release belongs to CPI, not NFP.',
+    });
+    expect(relMismatch.ok).toBe(false);
+    if (!relMismatch.ok) {
+      expect(relMismatch.reason).toBe('validation_error');
+      expect(relMismatch.committed).toBe(false);
+    }
+
+    // Forecast indicator mismatch
+    const fcIndicatorMismatch = await createResearchEvidence({
+      indicatorId: 'usd-nfp',
+      forecastId: 'researcher-uid-1__usd-cpi-headline__2026-10',
+      title: 'Mismatched Forecast Indicator',
+      sourceName: 'BLS',
+      sourceUrl: 'https://www.bls.gov/empsit',
+      excerpt: 'Forecast belongs to CPI, not NFP.',
+    });
+    expect(fcIndicatorMismatch.ok).toBe(false);
+    if (!fcIndicatorMismatch.ok) {
+      expect(fcIndicatorMismatch.reason).toBe('validation_error');
+      expect(fcIndicatorMismatch.committed).toBe(false);
+    }
+
+    // Both releaseId and forecastId present, but forecast targets a different releaseId
+    const fcReleaseMismatch = await createResearchEvidence({
+      indicatorId: 'usd-nfp',
+      releaseId: 'usd-nfp__2026-11',
+      forecastId: 'researcher-uid-1__usd-nfp__2026-10',
+      title: 'Mismatched Forecast Release',
+      sourceName: 'BLS',
+      sourceUrl: 'https://www.bls.gov/empsit',
+      excerpt: 'Forecast targets 2026-10, evidence targets 2026-11.',
+    });
+    expect(fcReleaseMismatch.ok).toBe(false);
+    if (!fcReleaseMismatch.ok) {
+      expect(fcReleaseMismatch.reason).toBe('validation_error');
+      expect(fcReleaseMismatch.committed).toBe(false);
+    }
+
+    expect(mockSetDoc).not.toHaveBeenCalled();
   });
 });

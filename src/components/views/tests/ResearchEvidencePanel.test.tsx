@@ -421,6 +421,14 @@ describe('ResearchEvidencePanel', () => {
       sourceUrl: 'javascript:alert(1)',
     };
 
+    const externalRecord: ResearchEvidenceDoc = {
+      ...SAMPLE_EVIDENCE[1],
+      id: 'ev__external_url_test',
+      title: 'Lookalike Domain Rent Note',
+      sourceName: 'Reuters',
+      sourceUrl: 'https://www.bls.gov.evil.example/fake',
+    };
+
     render(
       <ResearchEvidencePanel
         currentUid="researcher-uid-1"
@@ -428,7 +436,7 @@ describe('ResearchEvidencePanel', () => {
         forecasts={SAMPLE_FORECASTS}
         evidenceState={{
           status: 'ready',
-          data: [SAMPLE_EVIDENCE[0], unsafeRecord],
+          data: [SAMPLE_EVIDENCE[0], unsafeRecord, externalRecord],
           fetchedAtIso: '2026-12-12T00:00:00.000Z',
         }}
         isSubmitting={false}
@@ -437,16 +445,33 @@ describe('ResearchEvidencePanel', () => {
       />,
     );
 
-    // Safe HTTPS link rendered properly; unsafe javascript: URL blocked
+    // Safe official-domain HTTPS link rendered with honest attribution; unsafe javascript: URL blocked
     const safeCard = screen.getByRole('article', {
       name: `Research evidence ${SAMPLE_EVIDENCE[0].id}`,
     });
+    expect(within(safeCard).getByText('Official Domain Match')).toBeInTheDocument();
+    expect(
+      within(safeCard).getByText(/does not verify webpage contents/i),
+    ).toBeInTheDocument();
     const safeLink = within(safeCard).getByRole('link', {
-      name: /Open Verified HTTPS Source/i,
+      name: /Open Official Domain Match/i,
     });
     expect(safeLink).toHaveAttribute('href', SAMPLE_EVIDENCE[0].sourceUrl);
     expect(safeLink).toHaveAttribute('target', '_blank');
     expect(safeLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+    const externalCard = screen.getByRole('article', {
+      name: `Research evidence ${externalRecord.id}`,
+    });
+    expect(within(externalCard).getByText('External HTTPS Source')).toBeInTheDocument();
+    expect(
+      within(externalCard).getByText(/www\.bls\.gov\.evil\.example/),
+    ).toBeInTheDocument();
+    expect(
+      within(externalCard).getByRole('link', {
+        name: /Open External HTTPS Source/i,
+      }),
+    ).toBeInTheDocument();
 
     const unsafeCard = screen.getByRole('article', {
       name: `Research evidence ${unsafeRecord.id}`,

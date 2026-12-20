@@ -7,12 +7,14 @@ import {
   buildMissingReleasePayload,
   buildOfficialRevisionPayloads,
   buildScheduledReleasePayload,
+  classifyResearchSourceUrl,
   ECONOMIC_RELEASE_SCHEMA_FIELDS,
   INITIAL_PUBLICATION_MUTATED_FIELDS,
   LEGACY_COMPATIBLE_RELEASE_UNIT_LABELS,
   MISSING_TRANSITION_MUTATED_FIELDS,
   RELEASE_REVISION_SCHEMA_FIELDS,
   REVISION_PARENT_MUTATED_FIELDS,
+  validateHttpsSourceUrl,
   type ExistingReleaseSnapshot,
 } from '../adminReleasePayloadBuilder';
 
@@ -625,6 +627,83 @@ describe('adminReleasePayloadBuilder', () => {
         expect(codeMismatchWithLegacyLabel.error.code).toBe(
           'INVALID_INDICATOR_METADATA',
         );
+      }
+    });
+  });
+
+  describe('validateHttpsSourceUrl and classifyResearchSourceUrl', () => {
+    it('rejects userinfo, whitespace/control chars, localhost, IP literals, invalid hostnames, and non-standard ports', () => {
+      const rejected = [
+        'http://www.bls.gov/news.release/cpi.nr0.htm',
+        'javascript:alert(1)',
+        'https://bls.gov@evil.example/cpi',
+        'https://user:pass@www.bls.gov/cpi',
+        'https://@www.bls.gov/cpi',
+        'https://localhost/cpi',
+        'https://sub.localhost/cpi',
+        'https://LOCALHOST/cpi',
+        'https://router.local/data',
+        'https://127.0.0.1/cpi',
+        'https://192.168.1.10/cpi',
+        'https://[::1]/cpi',
+        'https://www.bls.gov:8443/cpi',
+        'https://www.bls.gov:80/cpi',
+        'https://www.bls.gov:4430/cpi',
+        'https://www.bls.gov:/cpi',
+        'https://   ',
+        'https://www.bls.gov/path with space',
+        'https://www.bls.gov/path\nnewline',
+        'https://www.bls.gov/path\u0000nul',
+        'https://bls..gov/cpi',
+        'https://-bls.gov/cpi',
+        'https://bls.gov./cpi',
+        'https://intranet/cpi',
+      ];
+
+      for (const badUrl of rejected) {
+        const valid = validateHttpsSourceUrl(badUrl);
+        expect(valid.ok, `Expected rejected URL: ${badUrl}`).toBe(false);
+        const classified = classifyResearchSourceUrl(badUrl);
+        expect(classified.ok).toBe(false);
+        expect(classified.category).toBe('invalid');
+      }
+    });
+
+    it('accepts official agencies, regional Federal Reserve banks, :443, and general external HTTPS URLs while flagging lookalikes as external', () => {
+      const official = [
+        { url: 'https://bls.gov/cpi', domain: 'bls.gov' },
+        { url: 'https://www.bls.gov/news.release/cpi.nr0.htm', domain: 'bls.gov' },
+        { url: 'https://api.bls.gov:443/publicAPI/v1/timeseries/data/', domain: 'bls.gov' },
+        { url: 'https://www.bea.gov/data/gdp/gross-domestic-product', domain: 'bea.gov' },
+        { url: 'https://www.clevelandfed.org/indicators-and-data/inflation-nowcasting', domain: 'clevelandfed.org' },
+        { url: 'https://fred.stlouisfed.org/series/CPIAUCSL', domain: 'stlouisfed.org' },
+        { url: 'https://markets.newyorkfed.org/api/rates/unsecured/effr/last/1.json', domain: 'newyorkfed.org' },
+      ];
+
+      for (const entry of official) {
+        const res = classifyResearchSourceUrl(entry.url);
+        expect(res.ok, entry.url).toBe(true);
+        expect(res.category, entry.url).toBe('official_domain');
+        expect(res.matchedDomain).toBe(entry.domain);
+        expect(res.label).toBe('Official Domain Match');
+        expect(res.disclaimer).toMatch(/does not verify webpage contents/i);
+      }
+
+      const externalAndLookalikes = [
+        'https://www.reuters.com/markets/us/',
+        'https://www.bls.gov.evil.example/news.release/cpi.nr0.htm',
+        'https://mybls.gov/cpi',
+        'https://bls-gov.org/cpi',
+        'https://evil.example/?ref=bls.gov',
+      ];
+
+      for (const extUrl of externalAndLookalikes) {
+        const res = classifyResearchSourceUrl(extUrl);
+        expect(res.ok, extUrl).toBe(true);
+        expect(res.category, extUrl).toBe('external_https');
+        expect(res.matchedDomain).toBeNull();
+        expect(res.label).toBe('External HTTPS Source');
+        expect(res.disclaimer).toMatch(/not verified/i);
       }
     });
   });

@@ -519,6 +519,55 @@ export function buildDeterministicRevisionId(
   return { ok: true, data: revisionId };
 }
 
+const HARDENED_HTTPS_URL_PATTERN =
+  /^https:\/\/([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(:443)?([/?#][!-~]*)?$/;
+const DISALLOWED_LOCAL_HOST_PATTERN =
+  /^https:\/\/([^/?#]*\.)?(localhost|local)(:443)?([/?#].*)?$/i;
+
+export interface OfficialDomainEntry {
+  readonly domain: string;
+  readonly institution: string;
+}
+
+export const OFFICIAL_RESEARCH_DOMAINS: readonly OfficialDomainEntry[] = [
+  { domain: 'bls.gov', institution: 'Bureau of Labor Statistics' },
+  { domain: 'bea.gov', institution: 'Bureau of Economic Analysis' },
+  { domain: 'federalreserve.gov', institution: 'Federal Reserve Board' },
+  { domain: 'newyorkfed.org', institution: 'Federal Reserve Bank of New York' },
+  { domain: 'census.gov', institution: 'U.S. Census Bureau' },
+  { domain: 'dol.gov', institution: 'U.S. Department of Labor' },
+  { domain: 'ismworld.org', institution: 'Institute for Supply Management' },
+  { domain: 'adpemploymentreport.com', institution: 'ADP Research' },
+  { domain: 'bostonfed.org', institution: 'Federal Reserve Bank of Boston' },
+  { domain: 'philadelphiafed.org', institution: 'Federal Reserve Bank of Philadelphia' },
+  { domain: 'clevelandfed.org', institution: 'Federal Reserve Bank of Cleveland' },
+  { domain: 'richmondfed.org', institution: 'Federal Reserve Bank of Richmond' },
+  { domain: 'atlantafed.org', institution: 'Federal Reserve Bank of Atlanta' },
+  { domain: 'chicagofed.org', institution: 'Federal Reserve Bank of Chicago' },
+  { domain: 'stlouisfed.org', institution: 'Federal Reserve Bank of St. Louis' },
+  { domain: 'minneapolisfed.org', institution: 'Federal Reserve Bank of Minneapolis' },
+  { domain: 'kansascityfed.org', institution: 'Federal Reserve Bank of Kansas City' },
+  { domain: 'dallasfed.org', institution: 'Federal Reserve Bank of Dallas' },
+  { domain: 'frbsf.org', institution: 'Federal Reserve Bank of San Francisco' },
+];
+
+export type SourceUrlTrustCategory =
+  | 'official_domain'
+  | 'external_https'
+  | 'invalid';
+
+export interface SourceUrlClassification {
+  ok: boolean;
+  category: SourceUrlTrustCategory;
+  normalizedUrl: string | null;
+  hostname: string | null;
+  matchedDomain: string | null;
+  matchedInstitution: string | null;
+  label: string;
+  disclaimer: string;
+  errorMessage?: string;
+}
+
 export function validateHttpsSourceUrl(
   sourceUrl: string,
 ): PayloadBuilderResult<string> {
@@ -537,9 +586,31 @@ export function validateHttpsSourceUrl(
     );
   }
 
+  if (!HARDENED_HTTPS_URL_PATTERN.test(trimmed)) {
+    return fail(
+      'INVALID_HTTPS_URL',
+      `sourceUrl "${trimmed}" must use a valid HTTPS DNS hostname without credentials, whitespace, control characters, IP literals, or non-standard ports.`,
+    );
+  }
+
+  if (DISALLOWED_LOCAL_HOST_PATTERN.test(trimmed)) {
+    return fail(
+      'INVALID_HTTPS_URL',
+      `sourceUrl "${trimmed}" cannot reference localhost or .local domains.`,
+    );
+  }
+
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' || !parsed.hostname) {
+    const hostname = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      !hostname ||
+      hostname.length > 253 ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      (parsed.port !== '' && parsed.port !== '443')
+    ) {
       return fail(
         'INVALID_HTTPS_URL',
         `Invalid HTTPS sourceUrl "${trimmed}".`,
@@ -550,6 +621,63 @@ export function validateHttpsSourceUrl(
   }
 
   return { ok: true, data: trimmed };
+}
+
+/**
+ * Classifies a source URL hostname against official agency and regional Federal Reserve
+ * domains using exact hostname or genuine subdomain matching.
+ * Domain matching never verifies the contents of the linked webpage.
+ */
+export function classifyResearchSourceUrl(
+  sourceUrl: string,
+): SourceUrlClassification {
+  const validRes = validateHttpsSourceUrl(sourceUrl);
+  if (!validRes.ok) {
+    return {
+      ok: false,
+      category: 'invalid',
+      normalizedUrl: null,
+      hostname: null,
+      matchedDomain: null,
+      matchedInstitution: null,
+      label: 'Blocked URL',
+      disclaimer: 'Invalid or unsafe HTTPS URL blocked.',
+      errorMessage: validRes.error.message,
+    };
+  }
+
+  const parsed = new URL(validRes.data);
+  const hostname = parsed.hostname.toLowerCase();
+  const matched = OFFICIAL_RESEARCH_DOMAINS.find(
+    (entry) =>
+      hostname === entry.domain || hostname.endsWith(`.${entry.domain}`),
+  );
+
+  if (matched) {
+    return {
+      ok: true,
+      category: 'official_domain',
+      normalizedUrl: validRes.data,
+      hostname,
+      matchedDomain: matched.domain,
+      matchedInstitution: matched.institution,
+      label: 'Official Domain Match',
+      disclaimer:
+        'Hostname matches a recognized official agency or Federal Reserve domain. Domain matching does not verify webpage contents.',
+    };
+  }
+
+  return {
+    ok: true,
+    category: 'external_https',
+    normalizedUrl: validRes.data,
+    hostname,
+    matchedDomain: null,
+    matchedInstitution: null,
+    label: 'External HTTPS Source',
+    disclaimer:
+      'External HTTPS link outside the recognized official agency and Federal Reserve domain list. Domain and webpage contents are not verified.',
+  };
 }
 
 function validateTimestampMs(

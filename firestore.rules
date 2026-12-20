@@ -52,11 +52,17 @@ service cloud.firestore {
       return val == null || (val is number && val > 0);
     }
 
+    function isNonBlankString(val, maxLen) {
+      return isNonEmptyString(val, maxLen)
+        && !val.matches('^\\s*$');
+    }
+
     function isValidHttpsUrl(val) {
       return val is string
         && val.size() >= 8
         && val.size() <= 512
-        && val.matches('^https://.*');
+        && val.matches('^https://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}(:443)?([/?#][!-~]*)?$')
+        && !val.lower().matches('^https://([^/?#]*\\.)?(localhost|local)(:443)?([/?#].*)?$');
     }
 
     function isOptionalHttpsUrl(val) {
@@ -187,13 +193,13 @@ service cloud.firestore {
         && isValidId(data.indicatorId)
         && (!('releaseId' in data) || data.releaseId == null || isValidId(data.releaseId))
         && (!('forecastId' in data) || data.forecastId == null || isValidId(data.forecastId))
-        && isNonEmptyString(data.title, 200)
-        && isNonEmptyString(data.sourceName, 120)
+        && isNonBlankString(data.title, 200)
+        && isNonBlankString(data.sourceName, 120)
         && isValidHttpsUrl(data.sourceUrl)
-        && (data.sourcePublishedUtc == null || data.sourcePublishedUtc is timestamp)
-        && data.collectedUtc is timestamp
-        && isNonEmptyString(data.excerpt, 2000)
-        && data.createdAt is timestamp;
+        && (data.sourcePublishedUtc == null || (data.sourcePublishedUtc is timestamp && data.sourcePublishedUtc <= request.time))
+        && data.collectedUtc == request.time
+        && isNonBlankString(data.excerpt, 2000)
+        && data.createdAt == request.time;
     }
 
     function isValidPreReleaseForecast(data) {
@@ -830,6 +836,44 @@ service cloud.firestore {
       }
     }
 
+    function isValidResearchEvidenceReleaseLink(evData) {
+      let relId = evData.releaseId;
+      let relPath = /databases/$(database)/documents/economic_releases/$(relId);
+      return exists(relPath)
+        && get(relPath).data.indicatorId == evData.indicatorId;
+    }
+
+    function isValidResearchEvidenceForecastData(evData, fcData) {
+      return fcData.ownerUid == request.auth.uid
+        && fcData.indicatorId == evData.indicatorId
+        && (
+          !('releaseId' in evData)
+          || evData.releaseId == null
+          || fcData.releaseId == evData.releaseId
+        );
+    }
+
+    function isValidResearchEvidenceForecastLink(evData) {
+      let fcId = evData.forecastId;
+      let fcPath = /databases/$(database)/documents/pre_release_forecasts/$(fcId);
+      return exists(fcPath)
+        && isValidResearchEvidenceForecastData(evData, get(fcPath).data);
+    }
+
+    function isValidResearchEvidenceLinks(evData) {
+      return exists(/databases/$(database)/documents/indicators/$(evData.indicatorId))
+        && (
+          !('releaseId' in evData)
+          || evData.releaseId == null
+          || isValidResearchEvidenceReleaseLink(evData)
+        )
+        && (
+          !('forecastId' in evData)
+          || evData.forecastId == null
+          || isValidResearchEvidenceForecastLink(evData)
+        );
+    }
+
     // Supporting Research Evidence (Private per Researcher, Immutable)
     match /research_evidence/{evidenceId} {
       allow get: if isVerifiedUser() && isValidId(evidenceId)
@@ -841,8 +885,7 @@ service cloud.firestore {
         && isValidResearchEvidence(incoming())
         && incoming().id == evidenceId
         && incoming().ownerUid == request.auth.uid
-        && incoming().createdAt == request.time
-        && exists(/databases/$(database)/documents/indicators/$(incoming().indicatorId));
+        && isValidResearchEvidenceLinks(incoming());
       allow update, delete: if false;
     }
 
