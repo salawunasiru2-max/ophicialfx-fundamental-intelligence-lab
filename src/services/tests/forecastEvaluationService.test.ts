@@ -356,6 +356,10 @@ import {
   recomputePersonalAccuracySummaries,
   recomputeVerifiedAccuracySummaries,
 } from '../forecastEvaluationService';
+import {
+  aggregateAccuracySummaries,
+  compareCachedSummariesToLive,
+} from '../forecastScoringEngine';
 
 const RELEASE_UTC_MS = Date.UTC(2026, 10, 6, 13, 30, 0);
 
@@ -2080,5 +2084,251 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       expect(chunkedFailRes.committedCount).toBe(4);
       expect(chunkedFailRes.zeroedStaleSummaryIds).toHaveLength(496);
     }
+  });
+
+  it('integrates F-01 inverse EURUSD deadband, F-02 inclusive range & zero-point scoring, rev0/rev1 coexistence, F-03 recompute/stale zeroing, and live-vs-cached mismatch detection (Phase 4)', async () => {
+    setResearcherUser('researcher_a', true);
+
+    // Inline fixture adjustments on seeded EURUSD snapshot & NFP release (upper range boundary 225)
+    docs.set('economic_releases/usd-nfp__2026-11', {
+      ...docs.get('economic_releases/usd-nfp__2026-11')!,
+      actualValue: 225,
+      revisionNumber: 0,
+      releaseStatus: 'released',
+    });
+    docs.set(
+      'personal_market_snapshots/researcher_a__usd-nfp__2026-11__EURUSD',
+      {
+        ...docs.get(
+          'personal_market_snapshots/researcher_a__usd-nfp__2026-11__EURUSD',
+        )!,
+        priceAtRelease: 1.0,
+        priceAt15m: 0.995, // -0.5% raw -> +0.5% USD effective (bullish, beyond +0.05% deadband)
+        priceAt30m: 0.9995, // -0.05% raw -> +0.05% USD effective (inside inclusive ±0.05% deadband -> neutral)
+      },
+    );
+
+    const asOfMs = RELEASE_UTC_MS + 45 * 60_000;
+
+    // 1. NFP rev0 (15m): inclusive upper range boundary (225 == forecastRangeHigh) + inverse EURUSD bullish -> correct/correct
+    const nfpRev0_15m = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: asOfMs,
+      confirmWrite: true,
+    });
+    expect(nfpRev0_15m.ok).toBe(true);
+    if (!nfpRev0_15m.ok) return;
+    expect(nfpRev0_15m.evaluationId).toBe(
+      'researcher_a__usd-nfp__2026-11__rev0__15m',
+    );
+    expect(nfpRev0_15m.document.economicOutcome).toBe('correct');
+    expect(nfpRev0_15m.document.economicErrorAmount).toBe(20);
+    expect(nfpRev0_15m.document.usdReactionOutcome).toBe('correct');
+    expect(nfpRev0_15m.document.usdHorizonChangePct).toBeCloseTo(-0.5, 6);
+
+    // 2. NFP rev0 (30m): inclusive ±0.05% deadband on inverse EURUSD -> neutral observed vs bullish predicted -> incorrect
+    const nfpRev0_30m = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '30m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: asOfMs,
+      confirmWrite: true,
+    });
+    expect(nfpRev0_30m.ok).toBe(true);
+    if (!nfpRev0_30m.ok) return;
+    expect(nfpRev0_30m.evaluationId).toBe(
+      'researcher_a__usd-nfp__2026-11__rev0__30m',
+    );
+    expect(nfpRev0_30m.document.economicOutcome).toBe('correct');
+    expect(nfpRev0_30m.document.usdReactionOutcome).toBe('incorrect');
+    expect(nfpRev0_30m.document.usdHorizonChangePct).toBeCloseTo(-0.05, 6);
+
+    // 3. CPI rev0 (15m): exact zero-value point forecast (actualValue: 0, forecastValue: 0) + flat DXY -> correct/correct
+    const cpiRev0_15m = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-cpi-headline__2026-11',
+      releaseId: 'usd-cpi-headline__2026-11',
+      horizon: '15m',
+      snapshotSource: 'shared',
+      snapshotId: 'usd-cpi-headline__2026-11__DXY',
+      evaluationAsOfUtcMs: asOfMs,
+      confirmWrite: true,
+    });
+    expect(cpiRev0_15m.ok).toBe(true);
+    if (!cpiRev0_15m.ok) return;
+    expect(cpiRev0_15m.evaluationId).toBe(
+      'researcher_a__usd-cpi-headline__2026-11__rev0__15m',
+    );
+    expect(cpiRev0_15m.document.economicOutcome).toBe('correct');
+    expect(cpiRev0_15m.document.economicErrorAmount).toBe(0);
+    expect(cpiRev0_15m.document.usdReactionOutcome).toBe('correct');
+    expect(cpiRev0_15m.document.usdHorizonChangePct).toBe(0);
+
+    // 4. Revise NFP release to rev1 (actualValue: 230 outside [195, 225]) -> rev0 and rev1 coexist immutably
+    docs.set('economic_releases/usd-nfp__2026-11', {
+      ...docs.get('economic_releases/usd-nfp__2026-11')!,
+      actualValue: 230,
+      revisedFromValue: 225,
+      revisionNumber: 1,
+      releaseStatus: 'revised',
+    });
+
+    const nfpRev1_15m = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: asOfMs,
+      confirmWrite: true,
+    });
+    expect(nfpRev1_15m.ok).toBe(true);
+    if (!nfpRev1_15m.ok) return;
+    expect(nfpRev1_15m.evaluationId).toBe(
+      'researcher_a__usd-nfp__2026-11__rev1__15m',
+    );
+    expect(nfpRev1_15m.document.economicOutcome).toBe('incorrect');
+    expect(nfpRev1_15m.document.economicErrorAmount).toBe(25);
+    expect(nfpRev1_15m.document.usdReactionOutcome).toBe('correct');
+
+    expect(
+      docs.has('personal_evaluations/researcher_a__usd-nfp__2026-11__rev0__15m'),
+    ).toBe(true);
+    expect(
+      docs.has('personal_evaluations/researcher_a__usd-nfp__2026-11__rev0__30m'),
+    ).toBe(true);
+    expect(
+      docs.has('personal_evaluations/researcher_a__usd-nfp__2026-11__rev1__15m'),
+    ).toBe(true);
+
+    // Seed a stale non-zero summary bucket to verify atomic zeroing inside the same writeBatch
+    const staleId = 'personal__researcher_a__usd-fomc__economic_forecast';
+    docs.set(`personal_accuracy_summaries/${staleId}`, {
+      id: staleId,
+      ownerUid: 'researcher_a',
+      indicatorScope: 'usd-fomc',
+      metricScope: 'economic_forecast',
+      verificationTier: 'personal_unverified',
+      totalEvaluated: 3,
+      correctCount: 3,
+      incorrectCount: 0,
+      inconclusiveCount: 0,
+      accuracyRate: 1,
+      lastComputedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+      updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    });
+
+    // 5. Recompute under latest_revision -> selects NFP rev1 (incorrect) + CPI rev0 (correct) = 50% ALL_USD economic
+    state.callLog = [];
+    state.batchCommitCount = 0;
+    state.batchCommitSizes = [];
+    const latestRun = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+      revisionPolicy: 'latest_revision',
+    });
+    expect(latestRun.ok).toBe(true);
+    if (!latestRun.ok) return;
+    expect(state.batchCommitCount).toBe(1);
+    expect(latestRun.staleSummaryIds).toEqual([staleId]);
+    expect(latestRun.zeroedStaleSummaryIds).toEqual([staleId]);
+    expect(docs.get(`personal_accuracy_summaries/${staleId}`)?.totalEvaluated).toBe(0);
+    expect(docs.get(`personal_accuracy_summaries/${staleId}`)?.accuracyRate).toBeNull();
+
+    const latestAllUsdEcon = latestRun.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__ALL_USD__economic_forecast',
+    );
+    const latestNfpEcon = latestRun.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__usd-nfp__economic_forecast',
+    );
+    const latestAllUsd15m = latestRun.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__ALL_USD__usd_reaction__15m',
+    );
+    const latestAllUsd30m = latestRun.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__ALL_USD__usd_reaction__30m',
+    );
+    expect(latestAllUsdEcon?.document.totalEvaluated).toBe(2);
+    expect(latestAllUsdEcon?.document.correctCount).toBe(1);
+    expect(latestAllUsdEcon?.document.incorrectCount).toBe(1);
+    expect(latestAllUsdEcon?.document.accuracyRate).toBe(0.5);
+    expect(latestNfpEcon?.document.incorrectCount).toBe(1);
+    expect(latestNfpEcon?.document.accuracyRate).toBe(0);
+    expect(latestAllUsd15m?.document.totalEvaluated).toBe(2);
+    expect(latestAllUsd15m?.document.accuracyRate).toBe(1);
+    expect(latestAllUsd30m?.document.totalEvaluated).toBe(1);
+    expect(latestAllUsd30m?.document.incorrectCount).toBe(1);
+    expect(latestAllUsd30m?.document.accuracyRate).toBe(0);
+
+    // 6. Recompute under initial_release_only -> selects NFP rev0 (correct inclusive boundary) + CPI rev0 (correct) = 100% ALL_USD economic
+    state.batchCommitCount = 0;
+    const initialRun = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+      revisionPolicy: 'initial_release_only',
+    });
+    expect(initialRun.ok).toBe(true);
+    if (!initialRun.ok) return;
+    expect(state.batchCommitCount).toBe(1);
+    expect(initialRun.skippedByRevisionPolicyCount).toBe(1);
+    const initialAllUsdEcon = initialRun.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__ALL_USD__economic_forecast',
+    );
+    const initialNfpEcon = initialRun.summaries.find(
+      (s) => s.summaryId === 'personal__researcher_a__usd-nfp__economic_forecast',
+    );
+    expect(initialAllUsdEcon?.document.totalEvaluated).toBe(2);
+    expect(initialAllUsdEcon?.document.correctCount).toBe(2);
+    expect(initialAllUsdEcon?.document.incorrectCount).toBe(0);
+    expect(initialAllUsdEcon?.document.accuracyRate).toBe(1);
+    expect(initialNfpEcon?.document.correctCount).toBe(1);
+    expect(initialNfpEcon?.document.accuracyRate).toBe(1);
+
+    // 7. Live-derived vs fabricated self-consistent cached summary comparison
+    const allUsdEconId = 'personal__researcher_a__ALL_USD__economic_forecast';
+    docs.set(`personal_accuracy_summaries/${allUsdEconId}`, {
+      ...docs.get(`personal_accuracy_summaries/${allUsdEconId}`)!,
+      totalEvaluated: 100,
+      correctCount: 100,
+      incorrectCount: 0,
+      inconclusiveCount: 0,
+      accuracyRate: 1,
+    });
+
+    const evalsRead = await fetchPersonalEvaluations();
+    const cachedRead = await fetchPersonalAccuracySummaries();
+    expect(evalsRead.status).toBe('ready');
+    expect(cachedRead.status).toBe('ready');
+    if (evalsRead.status !== 'ready' || cachedRead.status !== 'ready') return;
+
+    const liveBuckets = aggregateAccuracySummaries(evalsRead.data, {
+      revisionPolicy: 'latest_revision',
+      includeAllUsdRollup: true,
+      groupByOwner: false,
+    });
+    const comparison = compareCachedSummariesToLive({
+      liveBuckets,
+      cachedSummaries: cachedRead.data,
+      revisionPolicy: 'latest_revision',
+    });
+    expect(comparison.hasIntegrityIssues).toBe(true);
+    const allUsdMismatch = comparison.mismatched.find(
+      (m) => m.summaryId === allUsdEconId,
+    );
+    expect(allUsdMismatch).toBeDefined();
+    expect(allUsdMismatch?.live.totalEvaluated).toBe(2);
+    expect(allUsdMismatch?.live.accuracyRate).toBe(0.5);
+    expect(allUsdMismatch?.cached.totalEvaluated).toBe(100);
+    expect(allUsdMismatch?.cached.accuracyRate).toBe(1);
+    expect(allUsdMismatch?.mismatchedFields).toEqual(
+      expect.arrayContaining([
+        'totalEvaluated',
+        'correctCount',
+        'incorrectCount',
+        'accuracyRate',
+      ]),
+    );
   });
 });
