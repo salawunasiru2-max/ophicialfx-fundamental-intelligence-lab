@@ -181,6 +181,13 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
       sharedSnapshots: [eurSnap, dxySnap, unknownSnap],
     });
 
+    const toleranceInput = screen.getByLabelText(
+      /Point Tolerance/i,
+    ) as HTMLInputElement;
+    expect(toleranceInput).toBeDisabled();
+    expect(toleranceInput).toHaveAttribute('readonly');
+    expect(toleranceInput.value).toBe('0');
+
     const deadbandInput = screen.getByLabelText(
       /USD Deadband %/i,
     ) as HTMLInputElement;
@@ -217,6 +224,7 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
     expect(onPersistEvaluation).toHaveBeenCalledWith(
       expect.objectContaining({
         snapshotId: 'usd-nfp__2026-09__EURUSD',
+        economicPointTolerance: 0,
         usdNeutralDeadbandPct: 0.05,
         confirmWrite: true,
       }),
@@ -243,6 +251,7 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
     expect(onPersistEvaluation).toHaveBeenLastCalledWith(
       expect.objectContaining({
         snapshotId: 'usd-nfp__2026-09__DXY',
+        economicPointTolerance: 0,
         usdNeutralDeadbandPct: 0.05,
         confirmWrite: true,
       }),

@@ -4430,6 +4430,252 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
     });
 
+    it('enforces F-02 canonical economic point scoring: strict equality, ±0.000001 error arithmetic, near-exact decimals, float subtraction, zero/negative values, range bounds, revised releases, and admin parity', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
+      const fixedPast = Timestamp.fromDate(new Date('2026-11-05T12:00:00Z'));
+      const releaseUtc = Timestamp.fromDate(new Date('2026-11-06T13:30:00Z'));
+
+      // Fresh releases for exact decimal, float subtraction, zero, negative, and revised scenarios
+      const relExactDec = `${INDICATOR_ID}__2026-11-f02-dec`;
+      const relFloatSub = `${INDICATOR_ID}__2026-11-f02-flt`;
+      const relZero = `${INDICATOR_ID}__2026-11-f02-zero`;
+      const relNeg = `${INDICATOR_ID}__2026-11-f02-neg`;
+      const relRevised = `${INDICATOR_ID}__2026-11-f02-rev`;
+      const relRangeLow = `${INDICATOR_ID}__2026-11-f02-rlow`;
+      const relRangeHigh = `${INDICATOR_ID}__2026-11-f02-rhigh`;
+
+      // Fresh forecasts
+      const fPointMiss = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-pmiss`;
+      const fPointHit = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-phit`;
+      const fNearExact = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-near`;
+      const fFloatSub = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-flt`;
+      const fZeroHit = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-zhit`;
+      const fZeroMiss = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-zmiss`;
+      const fNegHit = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-nhit`;
+      const fNegRange = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-nrng`;
+      const fRevHit = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-revhit`;
+      const fRevMiss = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-revmiss`;
+      const fRangeLow = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-rlow`;
+      const fRangeHigh = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f02-rhigh`;
+
+      const seedRelease = (
+        db: ReturnType<typeof testEnv.authenticatedContext>['firestore'] extends () => infer R ? R : never,
+        id: string,
+        actualValue: number,
+        releaseStatus: 'released' | 'revised' = 'released',
+        revisionNumber = 0,
+      ) =>
+        setDoc(doc(db, 'economic_releases', id), {
+          id,
+          indicatorId: INDICATOR_ID,
+          indicatorCode: 'NFP',
+          referencePeriod: id.replace(`${INDICATOR_ID}__`, ''),
+          scheduledReleaseUtc: releaseUtc,
+          sourcePublishedUtc: releaseUtc,
+          collectedUtc: releaseUtc,
+          actualValue,
+          revisedFromValue: releaseStatus === 'revised' ? 200 : null,
+          revisionNumber,
+          latestRevisionId: releaseStatus === 'revised' ? `rev-${revisionNumber}` : null,
+          unitLabel: 'Thousands of Jobs (MoM)',
+          releaseStatus,
+          sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+          createdAt: fixedPast,
+          updatedAt: releaseUtc,
+        });
+
+      const seedForecast = (
+        db: ReturnType<typeof testEnv.authenticatedContext>['firestore'] extends () => infer R ? R : never,
+        id: string,
+        releaseId: string,
+        forecastValue: number,
+        forecastRangeLow: number | null = null,
+        forecastRangeHigh: number | null = null,
+      ) =>
+        setDoc(doc(db, 'pre_release_forecasts', id), {
+          id,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId,
+          referencePeriod: releaseId.replace(`${INDICATOR_ID}__`, ''),
+          forecastValue,
+          forecastRangeLow,
+          forecastRangeHigh,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: `F-02 test ${id}`,
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await Promise.all([
+          seedRelease(db, relExactDec, 0.1000005),
+          seedRelease(db, relFloatSub, 0.3),
+          seedRelease(db, relZero, 0),
+          seedRelease(db, relNeg, -0.2),
+          seedRelease(db, relRevised, 225, 'revised', 1),
+          seedRelease(db, relRangeLow, 185),
+          seedRelease(db, relRangeHigh, 225),
+        ]);
+        await Promise.all([
+          seedForecast(db, fPointMiss, RELEASE_ID, 190), // actual 215 => miss (+25)
+          seedForecast(db, fPointHit, RELEASE_ID, 215), // actual 215 => exact hit (0)
+          seedForecast(db, fNearExact, relExactDec, 0.1), // actual 0.1000005 => miss (5e-7)
+          seedForecast(db, fFloatSub, relFloatSub, 0.1), // actual 0.3 => miss (0.2)
+          seedForecast(db, fZeroHit, relZero, 0), // actual 0 => exact hit (0)
+          seedForecast(db, fZeroMiss, relNeg, 0), // actual -0.2 => miss (-0.2)
+          seedForecast(db, fNegHit, relNeg, -0.2), // actual -0.2 => exact hit (0)
+          seedForecast(db, fNegRange, relNeg, -0.25, -0.3, -0.2), // actual -0.2 => in-range upper edge
+          seedForecast(db, fRevHit, relRevised, 225), // revised actual 225 => exact hit (0)
+          seedForecast(db, fRevMiss, relRevised, 200), // revised actual 225 => miss (+25)
+          seedForecast(db, fRangeLow, relRangeLow, 200, 185, 225), // actual 185 => in-range lower edge
+          seedForecast(db, fRangeHigh, relRangeHigh, 200, 185, 225), // actual 225 => in-range upper edge
+        ]);
+      });
+
+      const buildPersonal = (
+        id: string,
+        forecastId: string,
+        releaseId: string,
+        economicOutcome: 'correct' | 'incorrect',
+        economicErrorAmount: number,
+      ) => ({
+        id,
+        ownerUid: USER_A_UID,
+        forecastId,
+        releaseId,
+        snapshotSource: 'shared',
+        snapshotId: null,
+        indicatorId: INDICATOR_ID,
+        evaluationHorizon: '15m',
+        economicOutcome,
+        usdReactionOutcome: 'inconclusive',
+        economicErrorAmount,
+        usdHorizonChangePct: null,
+        verificationTier: 'personal_unverified',
+        evaluationSource: 'client_browser',
+        evaluatedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const buildAdmin = (
+        id: string,
+        forecastId: string,
+        releaseId: string,
+        economicOutcome: 'correct' | 'incorrect',
+        economicErrorAmount: number,
+      ) => ({
+        ...buildPersonal(id, forecastId, releaseId, economicOutcome, economicErrorAmount),
+        verificationTier: 'admin_verified',
+        evaluationSource: 'admin_audit',
+      });
+
+      // 1. Large point-only miss (190 vs 215) cannot be marked 'correct' on either collection
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fPointMiss}__rev0__15m`), buildPersonal(`${fPointMiss}__rev0__15m`, fPointMiss, RELEASE_ID, 'correct', 25)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fPointMiss}__rev0__15m`), buildPersonal(`${fPointMiss}__rev0__15m`, fPointMiss, RELEASE_ID, 'incorrect', 25)),
+      );
+      await assertFails(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fPointMiss}__rev0__15m`), buildAdmin(`${fPointMiss}__rev0__15m`, fPointMiss, RELEASE_ID, 'correct', 25)),
+      );
+      await assertSucceeds(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fPointMiss}__rev0__15m`), buildAdmin(`${fPointMiss}__rev0__15m`, fPointMiss, RELEASE_ID, 'incorrect', 25)),
+      );
+
+      // 2. Point-only exact hit (215 vs 215) must be 'correct' on both collections
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fPointHit}__rev0__15m`), buildPersonal(`${fPointHit}__rev0__15m`, fPointHit, RELEASE_ID, 'incorrect', 0)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fPointHit}__rev0__15m`), buildPersonal(`${fPointHit}__rev0__15m`, fPointHit, RELEASE_ID, 'correct', 0)),
+      );
+      await assertFails(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fPointHit}__rev0__15m`), buildAdmin(`${fPointHit}__rev0__15m`, fPointHit, RELEASE_ID, 'incorrect', 0)),
+      );
+      await assertSucceeds(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fPointHit}__rev0__15m`), buildAdmin(`${fPointHit}__rev0__15m`, fPointHit, RELEASE_ID, 'correct', 0)),
+      );
+
+      // 3. Near-exact decimal difference (0.1 vs 0.1000005 => 5e-7) is strictly 'incorrect'
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fNearExact}__rev0__15m`), buildPersonal(`${fNearExact}__rev0__15m`, fNearExact, relExactDec, 'correct', 0.0000005)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fNearExact}__rev0__15m`), buildPersonal(`${fNearExact}__rev0__15m`, fNearExact, relExactDec, 'incorrect', 0.0000005)),
+      );
+      await assertFails(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fNearExact}__rev0__15m`), buildAdmin(`${fNearExact}__rev0__15m`, fNearExact, relExactDec, 'correct', 0.0000005)),
+      );
+      await assertSucceeds(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fNearExact}__rev0__15m`), buildAdmin(`${fNearExact}__rev0__15m`, fNearExact, relExactDec, 'incorrect', 0.0000005)),
+      );
+
+      // 4. Floating-point subtraction 0.3 - 0.1 validated with ±0.000001 arithmetic tolerance
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fFloatSub}__rev0__15m`), buildPersonal(`${fFloatSub}__rev0__15m`, fFloatSub, relFloatSub, 'correct', 0.2)),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fFloatSub}__rev0__15m`), buildPersonal(`${fFloatSub}__rev0__15m`, fFloatSub, relFloatSub, 'incorrect', 0.25)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fFloatSub}__rev0__15m`), buildPersonal(`${fFloatSub}__rev0__15m`, fFloatSub, relFloatSub, 'incorrect', 0.2)),
+      );
+
+      // 5. Zero and negative economic values
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fZeroHit}__rev0__15m`), buildPersonal(`${fZeroHit}__rev0__15m`, fZeroHit, relZero, 'correct', 0)),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fZeroMiss}__rev0__15m`), buildPersonal(`${fZeroMiss}__rev0__15m`, fZeroMiss, relNeg, 'correct', -0.2)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fZeroMiss}__rev0__15m`), buildPersonal(`${fZeroMiss}__rev0__15m`, fZeroMiss, relNeg, 'incorrect', -0.2)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fNegHit}__rev0__15m`), buildPersonal(`${fNegHit}__rev0__15m`, fNegHit, relNeg, 'correct', 0)),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fNegRange}__rev0__15m`), buildPersonal(`${fNegRange}__rev0__15m`, fNegRange, relNeg, 'incorrect', 0.05)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fNegRange}__rev0__15m`), buildPersonal(`${fNegRange}__rev0__15m`, fNegRange, relNeg, 'correct', 0.05)),
+      );
+
+      // 6. Inclusive range boundaries (actual == low and actual == high)
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fRangeLow}__rev0__15m`), buildPersonal(`${fRangeLow}__rev0__15m`, fRangeLow, relRangeLow, 'incorrect', -15)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fRangeLow}__rev0__15m`), buildPersonal(`${fRangeLow}__rev0__15m`, fRangeLow, relRangeLow, 'correct', -15)),
+      );
+      await assertFails(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fRangeHigh}__rev0__15m`), buildAdmin(`${fRangeHigh}__rev0__15m`, fRangeHigh, relRangeHigh, 'incorrect', 25)),
+      );
+      await assertSucceeds(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fRangeHigh}__rev0__15m`), buildAdmin(`${fRangeHigh}__rev0__15m`, fRangeHigh, relRangeHigh, 'correct', 25)),
+      );
+
+      // 7. Revised releases (rev1 canonical IDs)
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fRevHit}__rev1__15m`), buildPersonal(`${fRevHit}__rev1__15m`, fRevHit, relRevised, 'correct', 0)),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fRevMiss}__rev1__15m`), buildPersonal(`${fRevMiss}__rev1__15m`, fRevMiss, relRevised, 'correct', 25)),
+      );
+      await assertSucceeds(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fRevMiss}__rev1__15m`), buildAdmin(`${fRevMiss}__rev1__15m`, fRevMiss, relRevised, 'incorrect', 25)),
+      );
+    });
+
     it('enforces accuracy sum consistency, immutable scope fields on update, and admin-only verified summaries', async () => {
       const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
       const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();

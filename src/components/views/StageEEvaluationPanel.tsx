@@ -63,7 +63,6 @@ const INDICATOR_BY_ID = new Map<string, UsdIndicatorDefinition>(
   USD_INDICATOR_REGISTRY.map((entry) => [entry.id, entry]),
 );
 
-const STRICT_NON_NEGATIVE_NUMBER = /^(?:\d+\.?\d*|\.\d+)$/;
 
 function timestampToMillis(ts: Timestamp | null | undefined): number | null {
   if (!ts) {
@@ -279,9 +278,6 @@ export function StageEEvaluationPanel({
     useState<UsdReactionHorizon>('15m');
   const [selectedSnapshotKey, setSelectedSnapshotKey] =
     useState<string>('none');
-  const [pointToleranceInput, setPointToleranceInput] = useState<string>(
-    String(DEFAULT_POINT_FORECAST_TOLERANCE),
-  );
   const [previewAsOfUtcMs, setPreviewAsOfUtcMs] = useState<number>(() =>
     Date.now(),
   );
@@ -299,7 +295,6 @@ export function StageEEvaluationPanel({
     setSelectedReleaseId('');
     setSelectedHorizon('15m');
     setSelectedSnapshotKey('none');
-    setPointToleranceInput(String(DEFAULT_POINT_FORECAST_TOLERANCE));
     setPreviewAsOfUtcMs(Date.now());
     setConfirmPersistLocked(false);
     setTimestampAckKey(null);
@@ -563,21 +558,6 @@ export function StageEEvaluationPanel({
       };
     }
 
-    const tolTrim = pointToleranceInput.trim();
-    if (!STRICT_NON_NEGATIVE_NUMBER.test(tolTrim)) {
-      return {
-        ok: false as const,
-        message: 'Economic point tolerance must be a finite number >= 0.',
-      };
-    }
-    const pointTolerance = normalizeNumericZero(Number(tolTrim));
-    if (!Number.isFinite(pointTolerance) || pointTolerance < 0) {
-      return {
-        ok: false as const,
-        message: 'Economic point tolerance must be a finite number >= 0.',
-      };
-    }
-
     const releaseInput = toEvaluationReleaseInput(selectedRelease);
     if (!releaseInput) {
       return {
@@ -613,7 +593,7 @@ export function StageEEvaluationPanel({
         : 'shared',
       evaluationAsOfUtcMs: previewAsOfUtcMs,
       economicMode: 'auto',
-      economicPointTolerance: pointTolerance,
+      economicPointTolerance: DEFAULT_POINT_FORECAST_TOLERANCE,
       usdNeutralDeadbandPct: DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
     });
 
@@ -627,7 +607,6 @@ export function StageEEvaluationPanel({
 
     return {
       ok: true as const,
-      pointTolerance,
       resolvedAutoConvention,
       alreadyPersisted: alreadyPersisted ?? null,
       releaseInput,
@@ -640,7 +619,6 @@ export function StageEEvaluationPanel({
     selectedRelease,
     selectedSnapshotEntry,
     selectedHorizon,
-    pointToleranceInput,
     previewAsOfUtcMs,
     isAdminMode,
     currentUid,
@@ -704,7 +682,7 @@ export function StageEEvaluationPanel({
         : 'shared',
       evaluationAsOfUtcMs: commitAsOfUtcMs,
       economicMode: 'auto',
-      economicPointTolerance: previewBuildResult.pointTolerance,
+      economicPointTolerance: DEFAULT_POINT_FORECAST_TOLERANCE,
       usdNeutralDeadbandPct: DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
     });
 
@@ -740,7 +718,7 @@ export function StageEEvaluationPanel({
       snapshotId: selectedSnapshotEntry ? selectedSnapshotEntry.doc.id : null,
       evaluationAsOfUtcMs: commitAsOfUtcMs,
       economicMode: 'auto' as const,
-      economicPointTolerance: previewBuildResult.pointTolerance,
+      economicPointTolerance: DEFAULT_POINT_FORECAST_TOLERANCE,
       usdNeutralDeadbandPct: DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
       confirmWrite: true as const,
     };
@@ -1003,19 +981,16 @@ export function StageEEvaluationPanel({
                     htmlFor={`eval-tolerance-${mode}`}
                     className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300"
                   >
-                    Point Tolerance (&ge; 0)
+                    Point Tolerance (Canonical)
                   </label>
                   <input
                     id={`eval-tolerance-${mode}`}
                     type="text"
                     inputMode="decimal"
-                    value={pointToleranceInput}
-                    disabled={isSubmitting}
-                    onChange={(e) => {
-                      setPointToleranceInput(e.target.value);
-                      setConfirmPersistLocked(false);
-                    }}
-                    className="min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-xs text-neutral-950 tabular-nums focus-visible:outline-2 focus-visible:outline-amber-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                    value={String(DEFAULT_POINT_FORECAST_TOLERANCE)}
+                    readOnly
+                    disabled
+                    className="min-h-[44px] w-full cursor-not-allowed rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-2 font-mono text-xs text-neutral-600 tabular-nums dark:border-neutral-800 dark:bg-neutral-900/60 dark:text-neutral-400"
                   />
                 </div>
 

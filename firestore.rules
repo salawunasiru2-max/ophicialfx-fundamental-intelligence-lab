@@ -428,9 +428,10 @@ service cloud.firestore {
         );
     }
 
-    // Economic rules preserve unpersisted caller-selected pointTolerance (>= 0) on point-only
-    // forecasts when actual != forecast, while enforcing exact error math, range outcomes,
-    // exact point matches, half/inverted-range rejection, and release status consistency.
+    // Economic rules enforce strict canonical pointTolerance = 0 (actual == forecast)
+    // for point-only forecasts, inclusive [low, high] range scoring when bounds exist,
+    // ±0.000001 arithmetic tolerance solely for economicErrorAmount subtraction,
+    // and release status consistency.
     function hasValidPersonalEconomicEvaluation(evalData, forecastData, releaseData) {
       let outcome = evalData.economicOutcome;
       let status = releaseData.releaseStatus;
@@ -459,8 +460,8 @@ service cloud.firestore {
             low == null
             && high == null
             && (
-              outcome == 'correct'
-              || !matchesDifference(actual, forecastVal, 0, 0.000001)
+              (outcome == 'correct' && actual == forecastVal)
+              || (outcome == 'incorrect' && actual != forecastVal)
             )
           )
         )

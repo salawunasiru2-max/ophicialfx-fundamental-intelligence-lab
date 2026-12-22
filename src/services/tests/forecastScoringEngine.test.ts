@@ -299,6 +299,127 @@ describe('forecastScoringEngine — Domain Contracts & Pure Scoring', () => {
       expect(invertedRange.outcome).toBe('inconclusive');
       expect(invertedRange.reason).toBe('invalid_forecast_range');
     });
+
+    it('enforces F-02 canonical parity for mode overrides, scheduled releases, near-exact decimals, float subtraction, and negative values', () => {
+      // Explicit point mode overriding complete range => not persistable when disagreeing with range
+      const pointOverridesRange = scoreEconomicForecast(
+        {
+          lockState: 'locked',
+          forecastValue: 205,
+          forecastRangeLow: 185,
+          forecastRangeHigh: 225,
+          actualValue: 215,
+          releaseStatus: 'released',
+        },
+        { mode: 'point', pointTolerance: 0 },
+      );
+      expect(pointOverridesRange.outcome).toBe('incorrect');
+      expect(pointOverridesRange.firestoreRulesPersistableAsScored).toBe(false);
+
+      // Non-zero tolerance flipping point-only miss => not persistable in auto or point mode
+      const nonZeroTolPoint = scoreEconomicForecast(
+        {
+          lockState: 'locked',
+          forecastValue: 205,
+          forecastRangeLow: null,
+          forecastRangeHigh: null,
+          actualValue: 215,
+          releaseStatus: 'released',
+        },
+        { mode: 'point', pointTolerance: 10 },
+      );
+      expect(nonZeroTolPoint.outcome).toBe('correct');
+      expect(nonZeroTolPoint.firestoreRulesPersistableAsScored).toBe(false);
+
+      const nonZeroTolAuto = scoreEconomicForecast(
+        {
+          lockState: 'locked',
+          forecastValue: 205,
+          forecastRangeLow: null,
+          forecastRangeHigh: null,
+          actualValue: 215,
+          releaseStatus: 'released',
+        },
+        { mode: 'auto', pointTolerance: 10 },
+      );
+      expect(nonZeroTolAuto.outcome).toBe('correct');
+      expect(nonZeroTolAuto.firestoreRulesPersistableAsScored).toBe(false);
+
+      // Explicit range mode on point-only forecast => not persistable
+      const rangeOnPointOnly = scoreEconomicForecast(
+        {
+          lockState: 'locked',
+          forecastValue: 205,
+          forecastRangeLow: null,
+          forecastRangeHigh: null,
+          actualValue: 215,
+          releaseStatus: 'released',
+        },
+        { mode: 'range' },
+      );
+      expect(rangeOnPointOnly.outcome).toBe('inconclusive');
+      expect(rangeOnPointOnly.firestoreRulesPersistableAsScored).toBe(false);
+
+      // Scheduled release with stray actualValue stays pending
+      const scheduledWithStrayActual = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 205,
+        forecastRangeLow: 185,
+        forecastRangeHigh: 225,
+        actualValue: 215,
+        releaseStatus: 'scheduled',
+      });
+      expect(scheduledWithStrayActual.outcome).toBe('pending');
+      expect(scheduledWithStrayActual.economicErrorAmount).toBeNull();
+      expect(scheduledWithStrayActual.firestoreRulesPersistableAsScored).toBe(false);
+
+      // Near-exact decimal difference (0.1 vs 0.1000005) is strictly incorrect
+      const nearExactMiss = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 0.1,
+        forecastRangeLow: null,
+        forecastRangeHigh: null,
+        actualValue: 0.1000005,
+        releaseStatus: 'released',
+      });
+      expect(nearExactMiss.outcome).toBe('incorrect');
+      expect(nearExactMiss.firestoreRulesPersistableAsScored).toBe(true);
+
+      // Floating-point subtraction 0.3 - 0.1
+      const floatSub = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: 0.1,
+        forecastRangeLow: null,
+        forecastRangeHigh: null,
+        actualValue: 0.3,
+        releaseStatus: 'released',
+      });
+      expect(floatSub.outcome).toBe('incorrect');
+      expect(floatSub.economicErrorAmount).toBeCloseTo(0.2, 8);
+
+      // Negative point & range values
+      const negExact = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: -0.2,
+        forecastRangeLow: null,
+        forecastRangeHigh: null,
+        actualValue: -0.2,
+        releaseStatus: 'released',
+      });
+      expect(negExact.outcome).toBe('correct');
+      expect(negExact.economicErrorAmount).toBe(0);
+
+      const negRangeEdge = scoreEconomicForecast({
+        lockState: 'locked',
+        forecastValue: -0.2,
+        forecastRangeLow: -0.3,
+        forecastRangeHigh: -0.1,
+        actualValue: -0.1,
+        releaseStatus: 'revised',
+      });
+      expect(negRangeEdge.outcome).toBe('correct');
+      expect(negRangeEdge.economicErrorAmount).toBeCloseTo(0.1, 8);
+    });
   });
 
   describe('USD market reaction scoring across 15m, 30m, 1h, and 4h horizons', () => {

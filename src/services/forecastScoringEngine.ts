@@ -351,7 +351,7 @@ export function scoreEconomicForecast(
     };
   }
 
-  if (input.releaseStatus === 'scheduled' && actualValue === null) {
+  if (input.releaseStatus === 'scheduled') {
     return {
       outcome: 'pending',
       scoringModeUsed: 'none',
@@ -405,16 +405,30 @@ export function scoreEconomicForecast(
     }
 
     const isCorrect = (absoluteError as number) <= pointTolerance;
+    const outcome: EvaluationOutcome = isCorrect ? 'correct' : 'incorrect';
+    const canonicalOutcome: EvaluationOutcome | null =
+      hasHalfRange || (hasCompleteRange && rangeLow > rangeHigh)
+        ? null
+        : hasCompleteRange
+          ? actualValue >= rangeLow && actualValue <= rangeHigh
+            ? 'correct'
+            : 'incorrect'
+          : actualValue === forecastValue
+            ? 'correct'
+            : 'incorrect';
     return {
-      outcome: isCorrect ? 'correct' : 'incorrect',
+      outcome,
       scoringModeUsed: 'point',
       reason: 'scored_point_exact_or_tolerance',
       economicErrorAmount: signedError,
       absoluteErrorAmount: absoluteError,
       rangeBoundaryDistance: null,
       appliedPointTolerance: pointTolerance,
-      firestoreRulesPersistableAsScored: true,
-      firestoreRulesNote: null,
+      firestoreRulesPersistableAsScored: canonicalOutcome === outcome,
+      firestoreRulesNote:
+        canonicalOutcome === outcome
+          ? null
+          : 'Explicit point mode or non-zero pointTolerance diverges from canonical Firestore scoring rules.',
     };
   }
 
@@ -516,6 +530,7 @@ export function scoreEconomicForecast(
   }
 
   const isCorrect = (absoluteError as number) <= pointTolerance;
+  const canonicalMatches = isCorrect === (actualValue === forecastValue);
   return {
     outcome: isCorrect ? 'correct' : 'incorrect',
     scoringModeUsed: 'point',
@@ -524,8 +539,10 @@ export function scoreEconomicForecast(
     absoluteErrorAmount: absoluteError,
     rangeBoundaryDistance: null,
     appliedPointTolerance: pointTolerance,
-    firestoreRulesPersistableAsScored: true,
-    firestoreRulesNote: null,
+    firestoreRulesPersistableAsScored: canonicalMatches,
+    firestoreRulesNote: canonicalMatches
+      ? null
+      : 'Non-zero pointTolerance diverges from canonical exact-equality Firestore rules.',
   };
 }
 
