@@ -743,6 +743,283 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       await assertFails(deleteDoc(doc(adminDb, 'pre_release_forecasts', ownerLockedId)));
       await assertFails(deleteDoc(doc(adminDb, 'pre_release_forecasts', ownerDraftId)));
     });
+
+    it('enforces F-06 forecast prediction bounds: rejects all-null, half-range, inverted-range, and out-of-range points while preserving valid point-only, range-only, boundary, and zero forecasts', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+
+      // 1. All-null prediction rejected on create
+      const allNullId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-all-null`;
+      await assertFails(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', allNullId),
+          buildDraftPayload({
+            id: allNullId,
+            forecastValue: null,
+            forecastRangeLow: null,
+            forecastRangeHigh: null,
+          }),
+        ),
+      );
+
+      // 2. Half-populated ranges rejected on create (with and without point value)
+      const halfLowWithPointId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-half-low-pt`;
+      await assertFails(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', halfLowWithPointId),
+          buildDraftPayload({
+            id: halfLowWithPointId,
+            forecastValue: 205,
+            forecastRangeLow: 185,
+            forecastRangeHigh: null,
+          }),
+        ),
+      );
+      const halfHighWithPointId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-half-high-pt`;
+      await assertFails(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', halfHighWithPointId),
+          buildDraftPayload({
+            id: halfHighWithPointId,
+            forecastValue: 205,
+            forecastRangeLow: null,
+            forecastRangeHigh: 225,
+          }),
+        ),
+      );
+      const halfLowOnlyId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-half-low-only`;
+      await assertFails(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', halfLowOnlyId),
+          buildDraftPayload({
+            id: halfLowOnlyId,
+            forecastValue: null,
+            forecastRangeLow: 185,
+            forecastRangeHigh: null,
+          }),
+        ),
+      );
+      const halfHighOnlyId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-half-high-only`;
+      await assertFails(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', halfHighOnlyId),
+          buildDraftPayload({
+            id: halfHighOnlyId,
+            forecastValue: null,
+            forecastRangeLow: null,
+            forecastRangeHigh: 225,
+          }),
+        ),
+      );
+
+      // 3. Inverted ranges rejected on create (with and without point value)
+      const invertedWithPointId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-inv-pt`;
+      await assertFails(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', invertedWithPointId),
+          buildDraftPayload({
+            id: invertedWithPointId,
+            forecastValue: 205,
+            forecastRangeLow: 225,
+            forecastRangeHigh: 185,
+          }),
+        ),
+      );
+      const invertedRangeOnlyId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-inv-only`;
+      await assertFails(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', invertedRangeOnlyId),
+          buildDraftPayload({
+            id: invertedRangeOnlyId,
+            forecastValue: null,
+            forecastRangeLow: 225,
+            forecastRangeHigh: 185,
+          }),
+        ),
+      );
+
+      // 4. Point forecast outside supplied range rejected on create
+      const pointBelowRangeId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-pt-low`;
+      await assertFails(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', pointBelowRangeId),
+          buildDraftPayload({
+            id: pointBelowRangeId,
+            forecastValue: 180,
+            forecastRangeLow: 185,
+            forecastRangeHigh: 225,
+          }),
+        ),
+      );
+      const pointAboveRangeId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-pt-high`;
+      await assertFails(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', pointAboveRangeId),
+          buildDraftPayload({
+            id: pointAboveRangeId,
+            forecastValue: 230,
+            forecastRangeLow: 185,
+            forecastRangeHigh: 225,
+          }),
+        ),
+      );
+
+      // 5. Valid point-only, range-only, inclusive-bound, and numeric-zero forecasts succeed
+      const pointOnlyId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-point-only`;
+      const pointOnlyRef = doc(userADb, 'pre_release_forecasts', pointOnlyId);
+      await assertSucceeds(
+        setDoc(
+          pointOnlyRef,
+          buildDraftPayload({
+            id: pointOnlyId,
+            forecastValue: 205,
+            forecastRangeLow: null,
+            forecastRangeHigh: null,
+          }),
+        ),
+      );
+
+      const zeroPointOnlyId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-zero-pt`;
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', zeroPointOnlyId),
+          buildDraftPayload({
+            id: zeroPointOnlyId,
+            forecastValue: 0,
+            forecastRangeLow: null,
+            forecastRangeHigh: null,
+          }),
+        ),
+      );
+
+      const rangeOnlyId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-range-only`;
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', rangeOnlyId),
+          buildDraftPayload({
+            id: rangeOnlyId,
+            forecastValue: null,
+            forecastRangeLow: 185,
+            forecastRangeHigh: 225,
+          }),
+        ),
+      );
+
+      const zeroRangeOnlyId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-zero-range`;
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', zeroRangeOnlyId),
+          buildDraftPayload({
+            id: zeroRangeOnlyId,
+            forecastValue: null,
+            forecastRangeLow: 0,
+            forecastRangeHigh: 0,
+          }),
+        ),
+      );
+
+      const zeroPointAndRangeId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-zero-both`;
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', zeroPointAndRangeId),
+          buildDraftPayload({
+            id: zeroPointAndRangeId,
+            forecastValue: 0,
+            forecastRangeLow: 0,
+            forecastRangeHigh: 0,
+          }),
+        ),
+      );
+
+      const lowerBoundId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-low-bound`;
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', lowerBoundId),
+          buildDraftPayload({
+            id: lowerBoundId,
+            forecastValue: 185,
+            forecastRangeLow: 185,
+            forecastRangeHigh: 225,
+          }),
+        ),
+      );
+
+      const upperBoundId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-high-bound`;
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'pre_release_forecasts', upperBoundId),
+          buildDraftPayload({
+            id: upperBoundId,
+            forecastValue: 225,
+            forecastRangeLow: 185,
+            forecastRangeHigh: 225,
+          }),
+        ),
+      );
+
+      // 6. Draft updates enforce the same bounds and preserve valid transitions
+      const editableDraftRef = doc(userADb, 'pre_release_forecasts', draftId);
+      await assertSucceeds(setDoc(editableDraftRef, buildDraftPayload()));
+
+      await assertFails(
+        updateDoc(editableDraftRef, {
+          forecastValue: null,
+          forecastRangeLow: null,
+          forecastRangeHigh: null,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(editableDraftRef, {
+          forecastRangeHigh: null,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(editableDraftRef, {
+          forecastRangeLow: 230,
+          forecastRangeHigh: 220,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(editableDraftRef, {
+          forecastValue: 230,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(editableDraftRef, {
+          forecastRangeLow: 210,
+          forecastRangeHigh: 230,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // Valid draft transitions: point+range -> range-only -> point-only
+      await assertSucceeds(
+        updateDoc(editableDraftRef, {
+          forecastValue: null,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        updateDoc(editableDraftRef, {
+          forecastValue: 205,
+          forecastRangeLow: null,
+          forecastRangeHigh: null,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // Valid lock of a point-only forecast still succeeds
+      await assertSucceeds(
+        updateDoc(pointOnlyRef, {
+          lockState: 'locked',
+          lockedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    });
   });
 
   describe('3. Economic Release Revisions & Audit Trail Preservation', () => {
