@@ -737,6 +737,7 @@ service cloud.firestore {
 
     function isCanonicalPersonalSummaryId(summaryId, data) {
       return data.ownerUid is string
+        && data.ownerUid != 'shared'
         && (
           (
             data.metricScope == 'economic_forecast'

@@ -5238,6 +5238,7 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       const invalidIdCases: Array<{
         docId: string;
         payloadId?: string;
+        ownerUid?: string;
         indicatorScope?: string;
         metricScope?: 'economic_forecast' | 'usd_reaction';
       }> = [
@@ -5247,6 +5248,8 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         { docId: `verified__${USER_A_UID}__ALL_USD__economic_forecast` },
         // Foreign UID embedded in ID
         { docId: `personal__${USER_B_UID}__ALL_USD__economic_forecast` },
+        // Reserved 'shared' ownerUid disallowed in personal_accuracy_summaries (F-03)
+        { docId: 'personal__shared__ALL_USD__economic_forecast', ownerUid: 'shared' },
         // Missing reaction horizon on usd_reaction
         {
           docId: `personal__${USER_A_UID}__ALL_USD__usd_reaction`,
@@ -5283,7 +5286,7 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         await assertFails(
           setDoc(doc(userADb, 'personal_accuracy_summaries', testCase.docId), {
             id: testCase.payloadId ?? testCase.docId,
-            ownerUid: USER_A_UID,
+            ownerUid: testCase.ownerUid ?? USER_A_UID,
             indicatorScope: testCase.indicatorScope ?? 'ALL_USD',
             metricScope: testCase.metricScope ?? 'economic_forecast',
             verificationTier: 'personal_unverified',

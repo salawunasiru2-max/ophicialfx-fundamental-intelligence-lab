@@ -243,13 +243,18 @@ describe('StageEAccuracyPanel (Stage E3 Option 1 Regression Suite)', () => {
     expect(liveSection).toHaveTextContent('0%');
     expect(liveSection).not.toHaveTextContent('100%');
 
-    // Comparison section flags mismatch and missing cached buckets
+    // Comparison section explicitly marks cached snapshots as Optional · Unverified and flags mismatch/missing buckets
     const comparisonSection = screen.getByLabelText(
       'Cached Personal Summary Snapshot Comparison',
+    );
+    expect(comparisonSection).toHaveTextContent(
+      /Cached Personal Summary Snapshots \(Optional · Unverified\)/i,
     );
     expect(comparisonSection).toHaveTextContent(/Cached Summary Mismatch \(1\)/i);
     expect(comparisonSection).toHaveTextContent(/correctCount, incorrectCount, accuracyRate/i);
     expect(comparisonSection).toHaveTextContent(/Missing Cached Summary Buckets/i);
+    expect(liveSection).not.toHaveTextContent(/\badmin_verified\b/i);
+    expect(comparisonSection).not.toHaveTextContent(/\badmin_verified\b/i);
   });
 
   it('3. switches revision policies live (latest_revision vs initial_release_only), flags stale/orphaned cached buckets on empty sets, and reports malformed/isolated skipped records separately', async () => {

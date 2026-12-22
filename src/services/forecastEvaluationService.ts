@@ -8,6 +8,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type FieldValue,
 } from 'firebase/firestore';
 import {
@@ -2016,6 +2017,34 @@ export async function fetchVerifiedOutcomes(
   }
 }
 
+const FIRESTORE_WRITE_BATCH_LIMIT = 500;
+
+type PlannedSummaryWriteOp =
+  | {
+      kind: 'create';
+      summaryId: string;
+      docPath: string;
+      ref: ReturnType<typeof doc>;
+      data: FirestoreAccuracySummaryCreateDoc;
+      expectedPayload: AccuracySummaryBuildEntry['payload'];
+    }
+  | {
+      kind: 'update';
+      summaryId: string;
+      docPath: string;
+      ref: ReturnType<typeof doc>;
+      patch: FirestoreAccuracySummaryUpdatePatch;
+      expectedPayload: AccuracySummaryBuildEntry['payload'];
+    }
+  | {
+      kind: 'zero_stale';
+      summaryId: string;
+      docPath: string;
+      ref: ReturnType<typeof doc>;
+      patch: FirestoreAccuracySummaryUpdatePatch;
+      expectedPayload: AccuracySummaryBuildEntry['payload'];
+    };
+
 async function persistAccuracySummaryEntries(params: {
   collectionName:
     | typeof PERSONAL_ACCURACY_SUMMARIES_COLLECTION
@@ -2158,13 +2187,16 @@ async function persistAccuracySummaryEntries(params: {
     };
   }
 
-  const succeededSummaries: AccuracySummaryWriteItemResult[] = [];
-  const failedSummaries: AccuracySummaryWriteItemFailure[] = [];
-  const zeroedStaleSummaryIds: string[] = [];
+  // Phase 1: Prepare and validate all writes before committing any batch.
+  // For registered USD indicators (22 + ALL_USD = 23 scopes × 5 buckets = 115 max docs),
+  // all personal summary creates, updates, and stale-bucket zeroing fit in a single
+  // atomic 500-op Firestore writeBatch. Larger admin groupByOwner recomputations
+  // (or >99 indicators) are split across <=500-op batches (atomic per batch only).
+  const plannedOps: PlannedSummaryWriteOp[] = [];
+  const prepFailures: AccuracySummaryWriteItemFailure[] = [];
 
   for (const entry of entries) {
     const summaryRef = doc(services.db, collectionName, entry.summaryId);
-    let operation: 'created' | 'updated' = 'created';
 
     try {
       let existingSummaryRaw: Record<string, unknown> | null = null;
@@ -2179,13 +2211,12 @@ async function persistAccuracySummaryEntries(params: {
       }
 
       if (existingSummaryRaw !== null) {
-        operation = 'updated';
         const existingParsed = toExistingSummarySnapshot(
           existingSummaryRaw,
           entry.summaryId,
         );
         if (!existingParsed) {
-          failedSummaries.push({
+          prepFailures.push({
             summaryId: entry.summaryId,
             docPath: entry.docPath,
             committed: false,
@@ -2200,7 +2231,7 @@ async function persistAccuracySummaryEntries(params: {
           entry,
         );
         if (!updateBuilt.ok) {
-          failedSummaries.push({
+          prepFailures.push({
             summaryId: entry.summaryId,
             docPath: entry.docPath,
             committed: false,
@@ -2221,10 +2252,14 @@ async function persistAccuracySummaryEntries(params: {
           updatedAt: serverTimestamp(),
         };
 
-        await updateDoc(
-          summaryRef,
-          firestorePatch as unknown as Record<string, FieldValue | number | null>,
-        );
+        plannedOps.push({
+          kind: 'update',
+          summaryId: entry.summaryId,
+          docPath: entry.docPath,
+          ref: summaryRef,
+          patch: firestorePatch,
+          expectedPayload: entry.payload,
+        });
       } else {
         const firestoreDoc: FirestoreAccuracySummaryCreateDoc = {
           id: entry.payload.id,
@@ -2241,65 +2276,21 @@ async function persistAccuracySummaryEntries(params: {
           updatedAt: serverTimestamp(),
         };
 
-        await setDoc(summaryRef, firestoreDoc);
+        plannedOps.push({
+          kind: 'create',
+          summaryId: entry.summaryId,
+          docPath: entry.docPath,
+          ref: summaryRef,
+          data: firestoreDoc,
+          expectedPayload: entry.payload,
+        });
       }
     } catch (error) {
       const classified = classifyFirestoreEvalError(error, entry.summaryId);
-      failedSummaries.push({
+      prepFailures.push({
         summaryId: entry.summaryId,
         docPath: entry.docPath,
         committed: classified.committed,
-        reason: classified.reason,
-        message: classified.message,
-        errorCode: classified.errorCode,
-      });
-      continue;
-    }
-
-    try {
-      const readbackSnap = await getDocFromServer(summaryRef);
-      if (!readbackSnap.exists()) {
-        failedSummaries.push({
-          summaryId: entry.summaryId,
-          docPath: entry.docPath,
-          committed: 'unverified',
-          reason: 'verification_failed',
-          message: `Server readback could not find accuracy summary "${entry.summaryId}" after write.`,
-        });
-        continue;
-      }
-
-      const readbackDoc = normalizeSummaryReadDoc(
-        readbackSnap.data() as AccuracySummaryDoc,
-      );
-
-      if (!doesSummaryReadbackMatch(readbackDoc, entry.payload)) {
-        failedSummaries.push({
-          summaryId: entry.summaryId,
-          docPath: entry.docPath,
-          committed: 'unverified',
-          reason: 'verification_failed',
-          message: `Server readback detected mismatched accuracy metrics on summary "${entry.summaryId}".`,
-        });
-        continue;
-      }
-
-      succeededSummaries.push({
-        summaryId: entry.summaryId,
-        docPath: entry.docPath,
-        operation,
-        document: readbackDoc,
-      });
-    } catch (error) {
-      const classified = classifyFirestoreEvalError(
-        error,
-        entry.summaryId,
-        'unverified',
-      );
-      failedSummaries.push({
-        summaryId: entry.summaryId,
-        docPath: entry.docPath,
-        committed: 'unverified',
         reason: classified.reason,
         message: classified.message,
         errorCode: classified.errorCode,
@@ -2323,7 +2314,7 @@ async function persistAccuracySummaryEntries(params: {
       existingParsed.verificationTier !== 'personal_unverified' ||
       existingParsed.ownerUid !== authorizedByUid
     ) {
-      failedSummaries.push({
+      prepFailures.push({
         summaryId: stale.summaryId,
         docPath: staleDocPath,
         committed: false,
@@ -2343,33 +2334,116 @@ async function persistAccuracySummaryEntries(params: {
       updatedAt: serverTimestamp(),
     };
 
-    try {
-      await updateDoc(
-        staleRef,
-        zeroPatch as unknown as Record<string, FieldValue | number | null>,
-      );
-    } catch (error) {
-      const classified = classifyFirestoreEvalError(error, stale.summaryId);
-      failedSummaries.push({
-        summaryId: stale.summaryId,
-        docPath: staleDocPath,
-        committed: classified.committed,
-        reason: classified.reason,
-        message: classified.message,
-        errorCode: classified.errorCode,
-      });
-      continue;
+    const expectedZeroed: AccuracySummaryBuildEntry['payload'] = {
+      id: existingParsed.id,
+      ownerUid: existingParsed.ownerUid,
+      indicatorScope: existingParsed.indicatorScope,
+      metricScope: existingParsed.metricScope,
+      verificationTier: existingParsed.verificationTier,
+      totalEvaluated: 0,
+      correctCount: 0,
+      incorrectCount: 0,
+      inconclusiveCount: 0,
+      accuracyRate: null,
+      lastComputedUtc: { kind: 'server_time' },
+      updatedAt: { kind: 'server_time' },
+    };
+
+    plannedOps.push({
+      kind: 'zero_stale',
+      summaryId: stale.summaryId,
+      docPath: staleDocPath,
+      ref: staleRef,
+      patch: zeroPatch,
+      expectedPayload: expectedZeroed,
+    });
+  }
+
+  const finalDiagnostics: AccuracySummaryDiagnosticsFields = {
+    ...diagnostics,
+    ...(isPersonalCollection ? { staleSummaryIds, zeroedStaleSummaryIds: [] } : {}),
+  };
+
+  if (prepFailures.length > 0) {
+    return {
+      ok: false,
+      committed: false,
+      partialSuccess: false,
+      reason: prepFailures[0].reason,
+      message: prepFailures[0].message,
+      collection: collectionName,
+      sourceEvaluationCount,
+      committedCount: 0,
+      failedCount: prepFailures.length,
+      succeededSummaries: [],
+      failedSummaries: prepFailures,
+      ...finalDiagnostics,
+    };
+  }
+
+  // Phase 2: Commit writes in Firestore writeBatch chunks of <= 500 ops.
+  const committedOps: PlannedSummaryWriteOp[] = [];
+  const failedSummaries: AccuracySummaryWriteItemFailure[] = [];
+
+  for (
+    let offset = 0;
+    offset < plannedOps.length;
+    offset += FIRESTORE_WRITE_BATCH_LIMIT
+  ) {
+    const chunk = plannedOps.slice(offset, offset + FIRESTORE_WRITE_BATCH_LIMIT);
+    const batch = writeBatch(services.db);
+
+    for (const op of chunk) {
+      if (op.kind === 'create') {
+        batch.set(op.ref, op.data);
+      } else {
+        batch.update(
+          op.ref,
+          op.patch as unknown as Record<string, FieldValue | number | null>,
+        );
+      }
     }
 
     try {
-      const readbackSnap = await getDocFromServer(staleRef);
+      await batch.commit();
+      committedOps.push(...chunk);
+    } catch (error) {
+      const classified = classifyFirestoreEvalError(
+        error,
+        chunk[0]?.summaryId ?? null,
+      );
+      const remainingOps = plannedOps.slice(offset);
+      for (const op of remainingOps) {
+        failedSummaries.push({
+          summaryId: op.summaryId,
+          docPath: op.docPath,
+          committed: false,
+          reason: classified.reason,
+          message: classified.message,
+          errorCode: classified.errorCode,
+        });
+      }
+      break;
+    }
+  }
+
+  // Phase 3: Server readback verification for every committed operation.
+  const succeededSummaries: AccuracySummaryWriteItemResult[] = [];
+  const zeroedStaleSummaryIds: string[] = [];
+
+  for (const op of committedOps) {
+    try {
+      const readbackSnap = await getDocFromServer(op.ref);
       if (!readbackSnap.exists()) {
         failedSummaries.push({
-          summaryId: stale.summaryId,
-          docPath: staleDocPath,
+          summaryId: op.summaryId,
+          docPath: op.docPath,
           committed: 'unverified',
           reason: 'verification_failed',
-          message: `Server readback could not confirm zeroed stale summary "${stale.summaryId}".`,
+          message:
+            op.kind === 'zero_stale'
+              ? `Server readback could not confirm zeroed stale summary "${op.summaryId}".`
+              : `Server readback could not find accuracy summary "${op.summaryId}" after write.`,
         });
         continue;
       }
@@ -2377,42 +2451,40 @@ async function persistAccuracySummaryEntries(params: {
       const readbackDoc = normalizeSummaryReadDoc(
         readbackSnap.data() as AccuracySummaryDoc,
       );
-      const expectedZeroed: AccuracySummaryBuildEntry['payload'] = {
-        id: existingParsed.id,
-        ownerUid: existingParsed.ownerUid,
-        indicatorScope: existingParsed.indicatorScope,
-        metricScope: existingParsed.metricScope,
-        verificationTier: existingParsed.verificationTier,
-        totalEvaluated: 0,
-        correctCount: 0,
-        incorrectCount: 0,
-        inconclusiveCount: 0,
-        accuracyRate: null,
-        lastComputedUtc: { kind: 'server_time' },
-        updatedAt: { kind: 'server_time' },
-      };
 
-      if (!doesSummaryReadbackMatch(readbackDoc, expectedZeroed)) {
+      if (!doesSummaryReadbackMatch(readbackDoc, op.expectedPayload)) {
         failedSummaries.push({
-          summaryId: stale.summaryId,
-          docPath: staleDocPath,
+          summaryId: op.summaryId,
+          docPath: op.docPath,
           committed: 'unverified',
           reason: 'verification_failed',
-          message: `Server readback detected mismatched fields after zeroing stale summary "${stale.summaryId}".`,
+          message:
+            op.kind === 'zero_stale'
+              ? `Server readback detected mismatched fields after zeroing stale summary "${op.summaryId}".`
+              : `Server readback detected mismatched accuracy metrics on summary "${op.summaryId}".`,
         });
         continue;
       }
 
-      zeroedStaleSummaryIds.push(stale.summaryId);
+      if (op.kind === 'zero_stale') {
+        zeroedStaleSummaryIds.push(op.summaryId);
+      } else {
+        succeededSummaries.push({
+          summaryId: op.summaryId,
+          docPath: op.docPath,
+          operation: op.kind === 'create' ? 'created' : 'updated',
+          document: readbackDoc,
+        });
+      }
     } catch (error) {
       const classified = classifyFirestoreEvalError(
         error,
-        stale.summaryId,
+        op.summaryId,
         'unverified',
       );
       failedSummaries.push({
-        summaryId: stale.summaryId,
-        docPath: staleDocPath,
+        summaryId: op.summaryId,
+        docPath: op.docPath,
         committed: 'unverified',
         reason: classified.reason,
         message: classified.message,
@@ -2421,7 +2493,7 @@ async function persistAccuracySummaryEntries(params: {
     }
   }
 
-  const finalDiagnostics: AccuracySummaryDiagnosticsFields = {
+  const completedDiagnostics: AccuracySummaryDiagnosticsFields = {
     ...diagnostics,
     ...(isPersonalCollection ? { staleSummaryIds, zeroedStaleSummaryIds } : {}),
   };
@@ -2449,7 +2521,7 @@ async function persistAccuracySummaryEntries(params: {
       failedCount: failedSummaries.length,
       succeededSummaries,
       failedSummaries,
-      ...finalDiagnostics,
+      ...completedDiagnostics,
     };
   }
 
@@ -2463,7 +2535,7 @@ async function persistAccuracySummaryEntries(params: {
     sourceEvaluationCount,
     summaryCount: succeededSummaries.length,
     summaries: succeededSummaries,
-    ...finalDiagnostics,
+    ...completedDiagnostics,
   };
 }
 

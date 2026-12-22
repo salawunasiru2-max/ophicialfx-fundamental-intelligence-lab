@@ -45,6 +45,12 @@ const hoistedMocks = vi.hoisted(() => {
     serverNowMs: Date.UTC(2026, 10, 6, 18, 0, 0),
     nextSetError: null as ((path: string) => Error | null) | Error | null,
     nextUpdateError: null as ((path: string) => Error | null) | Error | null,
+    nextBatchCommitError: null as
+      | ((commitIndex: number, opPaths: string[]) => Error | null)
+      | Error
+      | null,
+    batchCommitSizes: [] as number[],
+    batchCommitCount: 0,
     nextGetDocError: null as Error | null,
     nextGetDocsError: null as Error | null,
     nextReadbackOverride: null as
@@ -207,6 +213,87 @@ const mockGetDocsFromServer = vi.fn(async (q: MockQueryRef) => {
   return { docs: matched };
 });
 
+const mockWriteBatch = vi.fn(() => {
+  const ops: Array<
+    | { kind: 'set'; ref: MockDocRef; data: Record<string, unknown> }
+    | { kind: 'update'; ref: MockDocRef; patch: Record<string, unknown> }
+  > = [];
+
+  return {
+    set(ref: MockDocRef, data: Record<string, unknown>) {
+      ops.push({ kind: 'set', ref, data });
+    },
+    update(ref: MockDocRef, patch: Record<string, unknown>) {
+      ops.push({ kind: 'update', ref, patch });
+    },
+    async commit() {
+      const commitIndex = state.batchCommitCount;
+      state.batchCommitCount += 1;
+      state.batchCommitSizes.push(ops.length);
+      const opPaths = ops.map((op) => op.ref.path);
+      state.callLog.push(`batchCommit:${ops.length}`);
+
+      if (state.nextBatchCommitError) {
+        if (typeof state.nextBatchCommitError === 'function') {
+          const err = state.nextBatchCommitError(commitIndex, opPaths);
+          if (err) throw err;
+        } else {
+          const err = state.nextBatchCommitError;
+          state.nextBatchCommitError = null;
+          throw err;
+        }
+      }
+
+      // Atomic validation across all staged ops before mutating docs
+      for (const op of ops) {
+        if (op.kind === 'set') {
+          if (state.nextSetError) {
+            if (typeof state.nextSetError === 'function') {
+              const err = state.nextSetError(op.ref.path);
+              if (err) throw err;
+            } else {
+              const err = state.nextSetError;
+              state.nextSetError = null;
+              throw err;
+            }
+          }
+        } else {
+          if (state.nextUpdateError) {
+            if (typeof state.nextUpdateError === 'function') {
+              const err = state.nextUpdateError(op.ref.path);
+              if (err) throw err;
+            } else {
+              const err = state.nextUpdateError;
+              state.nextUpdateError = null;
+              throw err;
+            }
+          }
+          if (!docs.has(op.ref.path)) {
+            const err = new Error('No document to update');
+            (err as Error & { code: string }).code = 'not-found';
+            throw err;
+          }
+        }
+      }
+
+      // Apply all staged writes atomically
+      for (const op of ops) {
+        if (op.kind === 'set') {
+          state.callLog.push(`batchSet:${op.ref.path}`);
+          docs.set(op.ref.path, resolveSentinels(op.data));
+        } else {
+          state.callLog.push(`batchUpdate:${op.ref.path}`);
+          const existing = docs.get(op.ref.path)!;
+          docs.set(op.ref.path, {
+            ...existing,
+            ...resolveSentinels(op.patch),
+          });
+        }
+      }
+    },
+  };
+});
+
 vi.mock('firebase/firestore', () => ({
   Timestamp: hoistedMocks.MockTimestamp,
   collection: (_db: unknown, collectionPath: string): MockQueryRef => ({
@@ -231,6 +318,7 @@ vi.mock('firebase/firestore', () => ({
     mockSetDoc(ref, data),
   updateDoc: (ref: MockDocRef, patch: Record<string, unknown>) =>
     mockUpdateDoc(ref, patch),
+  writeBatch: () => mockWriteBatch(),
   serverTimestamp: () => hoistedMocks.SERVER_TIMESTAMP_SENTINEL,
 }));
 
@@ -509,6 +597,9 @@ describe('forecastEvaluationService (Step E1-B)', () => {
     state.configured = true;
     state.nextSetError = null;
     state.nextUpdateError = null;
+    state.nextBatchCommitError = null;
+    state.batchCommitSizes = [];
+    state.batchCommitCount = 0;
     state.nextGetDocError = null;
     state.nextGetDocsError = null;
     state.nextReadbackOverride = null;
@@ -868,7 +959,8 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       confirmWrite: true,
     });
 
-    // Simulate a partial write failure on one summary document
+    // Simulate a failure on one summary document inside the atomic writeBatch:
+    // none of the summary writes in the batch may persist.
     state.nextSetError = (path) => {
       if (path.endsWith('__usd_reaction__15m')) {
         const err = new Error('Simulated permission failure on 15m summary');
@@ -878,16 +970,22 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       return null;
     };
 
-    const partialRes = await recomputePersonalAccuracySummaries({
+    const atomicFailRes = await recomputePersonalAccuracySummaries({
       confirmWrite: true,
     });
-    expect(partialRes.ok).toBe(false);
-    if (!partialRes.ok) {
-      expect(partialRes.partialSuccess).toBe(true);
-      expect(partialRes.reason).toBe('partial_failure');
-      expect(partialRes.committedCount).toBeGreaterThan(0);
-      expect(partialRes.failedCount).toBeGreaterThan(0);
+    expect(atomicFailRes.ok).toBe(false);
+    if (!atomicFailRes.ok) {
+      expect(atomicFailRes.committed).toBe(false);
+      expect(atomicFailRes.partialSuccess).toBe(false);
+      expect(atomicFailRes.reason).toBe('permission_denied');
+      expect(atomicFailRes.committedCount).toBe(0);
+      expect(atomicFailRes.failedCount).toBeGreaterThan(0);
     }
+    expect(
+      Array.from(docs.keys()).filter((k) =>
+        k.startsWith('personal_accuracy_summaries/'),
+      ),
+    ).toEqual([]);
 
     // Corrupt cross-tier document injected into personal_evaluations triggers tier_isolation_violation
     state.nextSetError = null;
@@ -1062,9 +1160,7 @@ describe('forecastEvaluationService (Step E1-B)', () => {
         (c) =>
           c.startsWith('getDocFromServer:personal_accuracy_summaries/') &&
           state.callLog.indexOf(c) <
-            state.callLog.findIndex((x) =>
-              x.startsWith('setDoc:personal_accuracy_summaries/'),
-            ),
+            state.callLog.findIndex((x) => x.startsWith('batchCommit:')),
       ),
     ).toBe(false);
 
@@ -1109,18 +1205,20 @@ describe('forecastEvaluationService (Step E1-B)', () => {
     ).toHaveLength(1);
     expect(
       state.callLog.some((c) =>
-        c.startsWith('setDoc:personal_accuracy_summaries/personal__researcher_a__usd-cpi-headline__economic_forecast'),
+        c.startsWith('batchSet:personal_accuracy_summaries/personal__researcher_a__usd-cpi-headline__economic_forecast'),
       ),
     ).toBe(true);
     expect(
       state.callLog.some((c) =>
-        c.startsWith('updateDoc:personal_accuracy_summaries/personal__researcher_a__ALL_USD__economic_forecast'),
+        c.startsWith('batchUpdate:personal_accuracy_summaries/personal__researcher_a__ALL_USD__economic_forecast'),
       ),
     ).toBe(true);
+    expect(
+      state.callLog.filter((c) => c.startsWith('batchCommit:')),
+    ).toHaveLength(1);
 
-    // Step 3: If initial personal_accuracy_summaries list query fails, abort before any setDoc/updateDoc writes
-    const setCallsBeforeAbort = mockSetDoc.mock.calls.length;
-    const updateCallsBeforeAbort = mockUpdateDoc.mock.calls.length;
+    // Step 3: If initial personal_accuracy_summaries list query fails, abort before any writeBatch commit
+    const batchCommitsBeforeAbort = state.batchCommitCount;
     const origGetDocsImpl = mockGetDocsFromServer.getMockImplementation();
     let getDocsCount = 0;
     mockGetDocsFromServer.mockImplementation(async (q: MockQueryRef) => {
@@ -1149,8 +1247,7 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       expect(abortedRun.reason).toBe('permission_denied');
       expect(abortedRun.committedCount).toBe(0);
     }
-    expect(mockSetDoc).toHaveBeenCalledTimes(setCallsBeforeAbort);
-    expect(mockUpdateDoc).toHaveBeenCalledTimes(updateCallsBeforeAbort);
+    expect(state.batchCommitCount).toBe(batchCommitsBeforeAbort);
   });
 
   it('uses ownerUid queries for personal forecast and personal snapshot reference reads without exposing foreign or missing docs', async () => {
@@ -1650,7 +1747,7 @@ describe('forecastEvaluationService (Step E1-B)', () => {
     );
     expect(secondEmptyRun.zeroedStaleSummaryIds).toEqual([]);
     expect(
-      state.callLog.some((c) => c.startsWith('updateDoc:personal_accuracy_summaries/')),
+      state.callLog.some((c) => c.startsWith('batchUpdate:personal_accuracy_summaries/')),
     ).toBe(false);
   });
 
@@ -1888,6 +1985,100 @@ describe('forecastEvaluationService (Step E1-B)', () => {
       expect(ids).not.toContain(missingSumKey);
       expect(ids).not.toContain(mismatchedSumKey);
       expect(ids).not.toContain('verified__shared__spoofed__economic_forecast');
+    }
+  });
+
+  it('aborts before committing any writeBatch when an existing summary fails validation, and chunks >500 ops reporting honest multi-batch partial failure (F-03)', async () => {
+    setResearcherUser('researcher_a', true);
+
+    // 1. Seed one valid evaluation and one corrupted existing summary -> zero batch commits allowed
+    const validEval = await evaluateAndPersistPersonalForecast({
+      forecastId: 'researcher_a__usd-nfp__2026-11',
+      releaseId: 'usd-nfp__2026-11',
+      horizon: '15m',
+      snapshotSource: 'personal',
+      snapshotId: 'researcher_a__usd-nfp__2026-11__EURUSD',
+      evaluationAsOfUtcMs: RELEASE_UTC_MS + 30 * 60_000,
+      confirmWrite: true,
+    });
+    expect(validEval.ok).toBe(true);
+
+    const corruptStaleId = 'personal__researcher_a__usd-cpi-core__economic_forecast';
+    docs.set(`personal_accuracy_summaries/${corruptStaleId}`, {
+      id: 'mismatched-corrupt-id',
+      ownerUid: 'researcher_a',
+      indicatorScope: 'usd-cpi-core',
+      metricScope: 'economic_forecast',
+      verificationTier: 'personal_unverified',
+      totalEvaluated: 3,
+      correctCount: 3,
+      incorrectCount: 0,
+      inconclusiveCount: 0,
+      accuracyRate: 1,
+      lastComputedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+      updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+    });
+
+    state.batchCommitCount = 0;
+    const prepAbortRes = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+    });
+    expect(prepAbortRes.ok).toBe(false);
+    if (!prepAbortRes.ok) {
+      expect(prepAbortRes.committed).toBe(false);
+      expect(prepAbortRes.partialSuccess).toBe(false);
+      expect(prepAbortRes.reason).toBe('validation_error');
+      expect(prepAbortRes.committedCount).toBe(0);
+    }
+    expect(state.batchCommitCount).toBe(0);
+    expect(
+      docs.has('personal_accuracy_summaries/personal__researcher_a__ALL_USD__economic_forecast'),
+    ).toBe(false);
+
+    // 2. Remove corrupt doc and seed 505 stale non-zero personal summaries -> chunks into 500 + (4 active + 505 stale = 509 -> 500 + 9)
+    docs.delete(`personal_accuracy_summaries/${corruptStaleId}`);
+    for (let i = 0; i < 505; i += 1) {
+      const scope = `usd-legacy-${String(i).padStart(3, '0')}`;
+      const staleId = `personal__researcher_a__${scope}__economic_forecast`;
+      docs.set(`personal_accuracy_summaries/${staleId}`, {
+        id: staleId,
+        ownerUid: 'researcher_a',
+        indicatorScope: scope,
+        metricScope: 'economic_forecast',
+        verificationTier: 'personal_unverified',
+        totalEvaluated: 1,
+        correctCount: 1,
+        incorrectCount: 0,
+        inconclusiveCount: 0,
+        accuracyRate: 1,
+        lastComputedUtc: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+        updatedAt: MockTimestamp.fromMillis(RELEASE_UTC_MS),
+      });
+    }
+
+    state.batchCommitCount = 0;
+    state.batchCommitSizes = [];
+    state.nextBatchCommitError = (commitIndex) => {
+      if (commitIndex === 1) {
+        const err = new Error('Simulated failure on second batch chunk');
+        (err as Error & { code: string }).code = 'unavailable';
+        return err;
+      }
+      return null;
+    };
+
+    const chunkedFailRes = await recomputePersonalAccuracySummaries({
+      confirmWrite: true,
+    });
+    expect(state.batchCommitSizes).toEqual([500, 9]);
+    expect(chunkedFailRes.ok).toBe(false);
+    if (!chunkedFailRes.ok) {
+      expect(chunkedFailRes.committed).toBe(false);
+      expect(chunkedFailRes.partialSuccess).toBe(true);
+      expect(chunkedFailRes.reason).toBe('partial_failure');
+      expect(chunkedFailRes.failedCount).toBe(9);
+      expect(chunkedFailRes.committedCount).toBe(4);
+      expect(chunkedFailRes.zeroedStaleSummaryIds).toHaveLength(496);
     }
   });
 });
