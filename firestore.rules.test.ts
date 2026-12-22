@@ -1148,6 +1148,175 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         }),
       );
     });
+
+    it('enforces F-07 release publication provenance, non-future sourcePublishedUtc, server-time collectedUtc, and matching parent/revision metadata', async () => {
+      const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
+      const pastPublished = Timestamp.fromDate(new Date('2026-12-04T13:30:00Z'));
+      const altPastPublished = Timestamp.fromDate(new Date('2026-12-03T13:30:00Z'));
+      const futurePublished = Timestamp.fromMillis(Date.now() + 86_400_000);
+      const backdatedCollected = Timestamp.fromDate(new Date('2026-12-04T13:35:00Z'));
+      const validSourceUrl = 'https://www.bls.gov/news.release/empsit.nr0.htm';
+      const altSourceUrl = 'https://www.bls.gov/news.release/archives/empsit_12042026.htm';
+
+      const baseScheduled = (id: string, overrides: Record<string, unknown> = {}) => ({
+        id,
+        indicatorId: INDICATOR_ID,
+        indicatorCode: 'NFP',
+        referencePeriod: '2027-02',
+        scheduledReleaseUtc: Timestamp.fromDate(new Date('2027-02-05T13:30:00Z')),
+        sourcePublishedUtc: null,
+        collectedUtc: null,
+        actualValue: null,
+        revisedFromValue: null,
+        revisionNumber: 0,
+        latestRevisionId: null,
+        unitLabel: 'Thousands of Jobs (MoM)',
+        releaseStatus: 'scheduled',
+        sourceUrl: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        ...overrides,
+      });
+
+      // 1. Scheduled create remains valid with null provenance fields; future sourcePublishedUtc rejected
+      await assertSucceeds(
+        setDoc(doc(adminDb, 'economic_releases', 'usd-nfp__2027-02-sched'), baseScheduled('usd-nfp__2027-02-sched')),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'economic_releases', 'usd-nfp__2027-02-sched-fut'),
+          baseScheduled('usd-nfp__2027-02-sched-fut', { sourcePublishedUtc: futurePublished }),
+        ),
+      );
+
+      // 2. Direct 'released' create rejects missing provenance, backdated collectedUtc, and future sourcePublishedUtc
+      const releasedCreateInvalidCases: Array<Record<string, unknown>> = [
+        { sourceUrl: null },
+        { sourcePublishedUtc: null },
+        { collectedUtc: null },
+        { collectedUtc: backdatedCollected },
+        { sourcePublishedUtc: futurePublished },
+      ];
+      for (let i = 0; i < releasedCreateInvalidCases.length; i += 1) {
+        const badId = `usd-nfp__2026-09-rel-bad-${i}`;
+        await assertFails(
+          setDoc(
+            doc(adminDb, 'economic_releases', badId),
+            baseScheduled(badId, {
+              referencePeriod: '2026-09',
+              releaseStatus: 'released',
+              actualValue: 185,
+              sourceUrl: validSourceUrl,
+              sourcePublishedUtc: pastPublished,
+              collectedUtc: serverTimestamp(),
+              ...releasedCreateInvalidCases[i],
+            }),
+          ),
+        );
+      }
+
+      // Direct 'released' create succeeds with full valid provenance and server-time collectedUtc
+      await assertSucceeds(
+        setDoc(
+          doc(adminDb, 'economic_releases', 'usd-nfp__2026-09-rel-ok'),
+          baseScheduled('usd-nfp__2026-09-rel-ok', {
+            referencePeriod: '2026-09',
+            releaseStatus: 'released',
+            actualValue: 185,
+            sourceUrl: validSourceUrl,
+            sourcePublishedUtc: pastPublished,
+            collectedUtc: serverTimestamp(),
+          }),
+        ),
+      );
+
+      // 3. Action 2 (scheduled -> missing) requires collectedUtc == request.time
+      const missingReleaseRef = doc(adminDb, 'economic_releases', RELEASE_MISSING_ACTUAL_ID);
+      await assertFails(
+        updateDoc(missingReleaseRef, {
+          releaseStatus: 'missing',
+          collectedUtc: backdatedCollected,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        updateDoc(missingReleaseRef, {
+          releaseStatus: 'missing',
+          collectedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 4. Action 1 (missing -> released) enforces non-null sourceUrl/sourcePublishedUtc, non-future sourcePublishedUtc, and server-time collectedUtc
+      const action1InvalidCases: Array<Record<string, unknown>> = [
+        { sourceUrl: null },
+        { sourcePublishedUtc: null },
+        { sourcePublishedUtc: futurePublished },
+        { collectedUtc: backdatedCollected },
+      ];
+      for (const patchOverride of action1InvalidCases) {
+        await assertFails(
+          updateDoc(missingReleaseRef, {
+            actualValue: 192,
+            sourcePublishedUtc: pastPublished,
+            collectedUtc: serverTimestamp(),
+            releaseStatus: 'released',
+            sourceUrl: validSourceUrl,
+            updatedAt: serverTimestamp(),
+            ...patchOverride,
+          }),
+        );
+      }
+
+      // 5. Action 3 atomic revision rejects provenance violations and parent/revision metadata mismatches
+      const releaseRef = doc(adminDb, 'economic_releases', RELEASE_ID);
+      const tryRevBatch = async (
+        revId: string,
+        parentOverrides: Record<string, unknown> = {},
+        revOverrides: Record<string, unknown> = {},
+      ) => {
+        const batch = writeBatch(adminDb);
+        batch.update(releaseRef, {
+          actualValue: 222,
+          revisedFromValue: 215,
+          revisionNumber: 1,
+          latestRevisionId: revId,
+          releaseStatus: 'revised',
+          sourcePublishedUtc: pastPublished,
+          collectedUtc: serverTimestamp(),
+          sourceUrl: validSourceUrl,
+          updatedAt: serverTimestamp(),
+          ...parentOverrides,
+        });
+        batch.set(doc(adminDb, 'economic_releases', RELEASE_ID, 'revisions', revId), {
+          id: revId,
+          releaseId: RELEASE_ID,
+          indicatorId: INDICATOR_ID,
+          revisionNumber: 1,
+          previousValue: 215,
+          newValue: 222,
+          sourcePublishedUtc: pastPublished,
+          collectedUtc: serverTimestamp(),
+          sourceUrl: validSourceUrl,
+          revisionNote: 'Official revision check.',
+          createdAt: serverTimestamp(),
+          ...revOverrides,
+        });
+        return batch.commit();
+      };
+
+      await assertFails(tryRevBatch('rev-f07-future-pub', { sourcePublishedUtc: futurePublished }, { sourcePublishedUtc: futurePublished }));
+      await assertFails(tryRevBatch('rev-f07-parent-collected', { collectedUtc: backdatedCollected }, {}));
+      await assertFails(tryRevBatch('rev-f07-rev-collected', {}, { collectedUtc: backdatedCollected }));
+      await assertFails(tryRevBatch('rev-f07-null-url', { sourceUrl: null }, {}));
+      await assertFails(tryRevBatch('rev-f07-null-pub', { sourcePublishedUtc: null }, {}));
+      await assertFails(tryRevBatch('rev-f07-mismatch-pub', {}, { sourcePublishedUtc: altPastPublished }));
+      await assertFails(tryRevBatch('rev-f07-mismatch-url', {}, { sourceUrl: altSourceUrl }));
+      await assertFails(tryRevBatch('rev-f07-mismatch-ind', {}, { indicatorId: INDICATOR_CPI_ID }));
+
+      // Valid atomic revision succeeds
+      await assertSucceeds(tryRevBatch('rev-f07-valid'));
+    });
   });
 
   describe('4. Market Data & Accuracy Integrity', () => {
@@ -1505,6 +1674,125 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
           priceAtRelease: null,
           updatedAt: serverTimestamp(),
         }),
+      );
+    });
+
+    it('enforces F-08 market snapshot integrity: server-time collectedUtc, non-future releaseTimestampUtc, matching release indicatorId, canonical IDs, and immutable provenance updates', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
+      const pastReleaseTs = Timestamp.fromDate(new Date('2026-11-06T13:30:00Z'));
+      const backdatedCollected = Timestamp.fromDate(new Date('2026-11-06T13:35:00Z'));
+      const futureReleaseTs = Timestamp.fromMillis(Date.now() + 86_400_000);
+
+      const sharedId = `${RELEASE_ID}__DXY`;
+      const personalId = `${USER_A_UID}__${RELEASE_ID}__DXY`;
+
+      const buildShared = (id = sharedId, overrides: Record<string, unknown> = {}) => ({
+        id,
+        ownerUid: null,
+        releaseId: RELEASE_ID,
+        indicatorId: INDICATOR_ID,
+        pairSymbol: 'DXY',
+        verificationStatus: 'admin_verified',
+        sourceName: 'Verified Reference Feed',
+        sourceUrl: 'https://example.org/dxy-f08',
+        releaseTimestampUtc: pastReleaseTs,
+        collectedUtc: serverTimestamp(),
+        priceAtRelease: 104.2,
+        priceAt15m: null,
+        priceAt30m: null,
+        priceAt1h: null,
+        priceAt4h: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        ...overrides,
+      });
+
+      const buildPersonal = (id = personalId, overrides: Record<string, unknown> = {}) => ({
+        id,
+        ownerUid: USER_A_UID,
+        releaseId: RELEASE_ID,
+        indicatorId: INDICATOR_ID,
+        pairSymbol: 'DXY',
+        verificationStatus: 'personal_unverified',
+        sourceName: 'Researcher A Feed',
+        sourceUrl: 'https://example.org/dxy-personal-f08',
+        releaseTimestampUtc: pastReleaseTs,
+        collectedUtc: serverTimestamp(),
+        priceAtRelease: 104.25,
+        priceAt15m: null,
+        priceAt30m: null,
+        priceAt1h: null,
+        priceAt4h: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        ...overrides,
+      });
+
+      // 1. Backdated collectedUtc rejected on create (shared & personal)
+      await assertFails(
+        setDoc(doc(adminDb, 'shared_market_snapshots', sharedId), buildShared(sharedId, { collectedUtc: backdatedCollected })),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_market_snapshots', personalId), buildPersonal(personalId, { collectedUtc: backdatedCollected })),
+      );
+
+      // 2. Future releaseTimestampUtc rejected on create (shared & personal)
+      await assertFails(
+        setDoc(doc(adminDb, 'shared_market_snapshots', sharedId), buildShared(sharedId, { releaseTimestampUtc: futureReleaseTs })),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_market_snapshots', personalId), buildPersonal(personalId, { releaseTimestampUtc: futureReleaseTs })),
+      );
+
+      // 3. Mismatched indicatorId against referenced economic release rejected (shared & personal)
+      await assertFails(
+        setDoc(doc(adminDb, 'shared_market_snapshots', sharedId), buildShared(sharedId, { indicatorId: INDICATOR_CPI_ID })),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_market_snapshots', personalId), buildPersonal(personalId, { indicatorId: INDICATOR_CPI_ID })),
+      );
+
+      // 4. Non-canonical snapshot IDs rejected (shared & personal)
+      const badSharedIds = ['custom-shared-id', `${RELEASE_ID}__EURUSD`, `${USER_A_UID}__${RELEASE_ID}__DXY`];
+      for (const badId of badSharedIds) {
+        await assertFails(
+          setDoc(doc(adminDb, 'shared_market_snapshots', badId), buildShared(badId)),
+        );
+      }
+      const badPersonalIds = ['custom-personal-id', `${RELEASE_ID}__DXY`, `${USER_B_UID}__${RELEASE_ID}__DXY`, `${USER_A_UID}__${RELEASE_ID}__EURUSD`];
+      for (const badId of badPersonalIds) {
+        await assertFails(
+          setDoc(doc(userADb, 'personal_market_snapshots', badId), buildPersonal(badId)),
+        );
+      }
+
+      // 5. Valid canonical creates succeed (shared & personal)
+      const sharedRef = doc(adminDb, 'shared_market_snapshots', sharedId);
+      const personalRef = doc(userADb, 'personal_market_snapshots', personalId);
+      await assertSucceeds(setDoc(sharedRef, buildShared()));
+      await assertSucceeds(setDoc(personalRef, buildPersonal()));
+
+      // 6. Provenance, metadata, and unauthorized extra-field updates rejected (shared & personal)
+      const forbiddenUpdatePatches: Array<Record<string, unknown>> = [
+        { sourceName: 'Tampered Source' },
+        { sourceUrl: 'https://example.org/tampered' },
+        { releaseTimestampUtc: backdatedCollected },
+        { collectedUtc: serverTimestamp() },
+        { collectedUtc: backdatedCollected },
+        { extraField: true },
+      ];
+      for (const patch of forbiddenUpdatePatches) {
+        await assertFails(updateDoc(sharedRef, { ...patch, updatedAt: serverTimestamp() }));
+        await assertFails(updateDoc(personalRef, { ...patch, updatedAt: serverTimestamp() }));
+      }
+
+      // 7. Legitimate null-only price-slot backfill updates succeed (shared & personal)
+      await assertSucceeds(
+        updateDoc(sharedRef, { priceAt15m: 104.35, updatedAt: serverTimestamp() }),
+      );
+      await assertSucceeds(
+        updateDoc(personalRef, { priceAt15m: 104.4, updatedAt: serverTimestamp() }),
       );
     });
 
@@ -3440,9 +3728,10 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
 
       // Ordinary user blocked from verified_accuracy_summaries
+      const canonicalVerifiedEconId = 'verified__shared__ALL_USD__economic_forecast';
       await assertFails(
-        setDoc(doc(userADb, 'verified_accuracy_summaries', 'ALL_USD__economic_forecast'), {
-          id: 'ALL_USD__economic_forecast',
+        setDoc(doc(userADb, 'verified_accuracy_summaries', canonicalVerifiedEconId), {
+          id: canonicalVerifiedEconId,
           ownerUid: null,
           indicatorScope: 'ALL_USD',
           metricScope: 'economic_forecast',
@@ -3458,10 +3747,10 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
 
       // Admin can create and update counts on verified_accuracy_summaries, but cannot change scope fields
-      const verifiedSumRef = doc(adminDb, 'verified_accuracy_summaries', 'ALL_USD__economic_forecast');
+      const verifiedSumRef = doc(adminDb, 'verified_accuracy_summaries', canonicalVerifiedEconId);
       await assertSucceeds(
         setDoc(verifiedSumRef, {
-          id: 'ALL_USD__economic_forecast',
+          id: canonicalVerifiedEconId,
           ownerUid: null,
           indicatorScope: 'ALL_USD',
           metricScope: 'economic_forecast',
@@ -4204,6 +4493,327 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         }),
       );
       await assertFails(deleteDoc(validEconRef));
+    });
+
+    it('hardens /verified_accuracy_summaries (F-05) against inconsistent accuracyRate, invalid canonical IDs, invalid indicator scopes, invalid timestamps, and unauthorized update fields', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
+      const pastTimestamp = Timestamp.fromDate(new Date('2025-01-01T00:00:00Z'));
+
+      const validSharedEconId = 'verified__shared__ALL_USD__economic_forecast';
+      const validSharedEconRef = doc(adminDb, 'verified_accuracy_summaries', validSharedEconId);
+      const validOwnerEconId = `verified__${USER_A_UID}__ALL_USD__economic_forecast`;
+      const validOwnerEconRef = doc(adminDb, 'verified_accuracy_summaries', validOwnerEconId);
+      const validSharedCpi1hId = `verified__shared__${INDICATOR_CPI_ID}__usd_reaction__1h`;
+      const validSharedCpi1hRef = doc(adminDb, 'verified_accuracy_summaries', validSharedCpi1hId);
+      const validOwnerCpi30mId = `verified__${USER_A_UID}__${INDICATOR_CPI_ID}__usd_reaction__30m`;
+
+      // 1. Inconsistent accuracyRate rejected on create (overstated, understated, non-null when resolved==0, null when resolved>0)
+      const invalidRateCases = [
+        { totalEvaluated: 100, correctCount: 1, incorrectCount: 99, inconclusiveCount: 0, accuracyRate: 1 },
+        { totalEvaluated: 4, correctCount: 2, incorrectCount: 2, inconclusiveCount: 0, accuracyRate: 0.25 },
+        { totalEvaluated: 2, correctCount: 0, incorrectCount: 0, inconclusiveCount: 2, accuracyRate: 0 },
+        { totalEvaluated: 2, correctCount: 1, incorrectCount: 1, inconclusiveCount: 0, accuracyRate: null },
+        { totalEvaluated: 3, correctCount: 1, incorrectCount: 2, inconclusiveCount: 0, accuracyRate: 0.34 },
+      ];
+      for (const badMetrics of invalidRateCases) {
+        await assertFails(
+          setDoc(validSharedEconRef, {
+            id: validSharedEconId,
+            ownerUid: null,
+            indicatorScope: 'ALL_USD',
+            metricScope: 'economic_forecast',
+            verificationTier: 'admin_verified',
+            ...badMetrics,
+            lastComputedUtc: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      // 2. Non-canonical, mismatched, reserved, and wrong-prefix summary IDs rejected on create
+      const invalidIdCases: Array<{
+        docId: string;
+        payloadId?: string;
+        ownerUid: string | null;
+        indicatorScope?: string;
+        metricScope?: string;
+      }> = [
+        // Legacy unprefixed ID
+        { docId: 'ALL_USD__economic_forecast', ownerUid: null },
+        // Personal prefix rejected on verified collection
+        { docId: `personal__${USER_A_UID}__ALL_USD__economic_forecast`, ownerUid: USER_A_UID },
+        // Shared ID with non-null ownerUid rejected
+        { docId: validSharedEconId, ownerUid: USER_A_UID },
+        // Owner-scoped ID with null ownerUid rejected
+        { docId: validOwnerEconId, ownerUid: null },
+        // Owner-scoped ID with mismatched ownerUid rejected
+        { docId: validOwnerEconId, ownerUid: USER_B_UID },
+        // Reserved 'shared' ownerUid rejected
+        { docId: validSharedEconId, ownerUid: 'shared' },
+        // Invalid usd_reaction horizon suffix
+        { docId: 'verified__shared__ALL_USD__usd_reaction__2h', ownerUid: null, metricScope: 'usd_reaction' },
+        // Missing usd_reaction horizon suffix
+        { docId: 'verified__shared__ALL_USD__usd_reaction', ownerUid: null, metricScope: 'usd_reaction' },
+        // metricScope mismatch against usd_reaction ID
+        { docId: 'verified__shared__ALL_USD__usd_reaction__15m', ownerUid: null, metricScope: 'economic_forecast' },
+        // indicatorScope mismatch against ID segment
+        { docId: validSharedEconId, ownerUid: null, indicatorScope: INDICATOR_CPI_ID },
+        // Document ID mismatch against payload.id
+        { docId: validSharedEconId, payloadId: `verified__shared__${INDICATOR_CPI_ID}__economic_forecast`, ownerUid: null },
+      ];
+      for (const testCase of invalidIdCases) {
+        await assertFails(
+          setDoc(doc(adminDb, 'verified_accuracy_summaries', testCase.docId), {
+            id: testCase.payloadId ?? testCase.docId,
+            ownerUid: testCase.ownerUid,
+            indicatorScope: testCase.indicatorScope ?? 'ALL_USD',
+            metricScope: testCase.metricScope ?? 'economic_forecast',
+            verificationTier: 'admin_verified',
+            totalEvaluated: 1,
+            correctCount: 1,
+            incorrectCount: 0,
+            inconclusiveCount: 0,
+            accuracyRate: 1,
+            lastComputedUtc: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      // 3. Invalid / unregistered indicatorScope rejected even with matching canonical ID
+      for (const badScope of ['usd-nonexistent', 'FAKE_SCOPE']) {
+        const badSharedId = `verified__shared__${badScope}__economic_forecast`;
+        await assertFails(
+          setDoc(doc(adminDb, 'verified_accuracy_summaries', badSharedId), {
+            id: badSharedId,
+            ownerUid: null,
+            indicatorScope: badScope,
+            metricScope: 'economic_forecast',
+            verificationTier: 'admin_verified',
+            totalEvaluated: 1,
+            correctCount: 1,
+            incorrectCount: 0,
+            inconclusiveCount: 0,
+            accuracyRate: 1,
+            lastComputedUtc: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      // 4. Backdated / client-supplied lastComputedUtc or updatedAt rejected on create
+      await assertFails(
+        setDoc(validSharedEconRef, {
+          id: validSharedEconId,
+          ownerUid: null,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: pastTimestamp,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(validSharedEconRef, {
+          id: validSharedEconId,
+          ownerUid: null,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: pastTimestamp,
+        }),
+      );
+
+      // 5. Ordinary user remains blocked from creating verified summaries
+      await assertFails(
+        setDoc(doc(userADb, 'verified_accuracy_summaries', validSharedEconId), {
+          id: validSharedEconId,
+          ownerUid: null,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 6. Valid shared and owner-scoped canonical creates succeed (ALL_USD + seeded indicator + rational 1/3 rate)
+      await assertSucceeds(
+        setDoc(validSharedEconRef, {
+          id: validSharedEconId,
+          ownerUid: null,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 4,
+          correctCount: 1,
+          incorrectCount: 2,
+          inconclusiveCount: 1,
+          accuracyRate: 1 / 3,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        setDoc(validOwnerEconRef, {
+          id: validOwnerEconId,
+          ownerUid: USER_A_UID,
+          indicatorScope: 'ALL_USD',
+          metricScope: 'economic_forecast',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 2,
+          correctCount: 1,
+          incorrectCount: 1,
+          inconclusiveCount: 0,
+          accuracyRate: 0.5,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        setDoc(validSharedCpi1hRef, {
+          id: validSharedCpi1hId,
+          ownerUid: null,
+          indicatorScope: INDICATOR_CPI_ID,
+          metricScope: 'usd_reaction',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 2,
+          correctCount: 0,
+          incorrectCount: 0,
+          inconclusiveCount: 2,
+          accuracyRate: null,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        setDoc(doc(adminDb, 'verified_accuracy_summaries', validOwnerCpi30mId), {
+          id: validOwnerCpi30mId,
+          ownerUid: USER_A_UID,
+          indicatorScope: INDICATOR_CPI_ID,
+          metricScope: 'usd_reaction',
+          verificationTier: 'admin_verified',
+          totalEvaluated: 1,
+          correctCount: 1,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 7. Adversarial updates rejected (inconsistent rate, backdated lastComputedUtc, missing lastComputedUtc, unauthorized/immutable fields)
+      await assertFails(
+        updateDoc(validSharedEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 1 / 3,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validSharedEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          lastComputedUtc: pastTimestamp,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validSharedEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validSharedEconRef, {
+          ownerUid: USER_A_UID,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validSharedEconRef, {
+          indicatorScope: INDICATOR_CPI_ID,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validSharedEconRef, {
+          verificationTier: 'personal_unverified',
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(validSharedEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          extraField: true,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 8. Valid 7-field updates succeed on both shared and owner-scoped verified summaries
+      await assertSucceeds(
+        updateDoc(validSharedEconRef, {
+          totalEvaluated: 4,
+          correctCount: 2,
+          incorrectCount: 1,
+          inconclusiveCount: 1,
+          accuracyRate: 2 / 3,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        updateDoc(validOwnerEconRef, {
+          totalEvaluated: 3,
+          correctCount: 3,
+          incorrectCount: 0,
+          inconclusiveCount: 0,
+          accuracyRate: 1,
+          lastComputedUtc: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // 9. Delete denial preserved
+      await assertFails(deleteDoc(validSharedEconRef));
+      await assertFails(deleteDoc(validOwnerEconRef));
     });
   });
 

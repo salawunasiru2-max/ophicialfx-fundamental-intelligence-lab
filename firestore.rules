@@ -124,7 +124,7 @@ service cloud.firestore {
         && isNonEmptyString(data.indicatorCode, 32)
         && isNonEmptyString(data.referencePeriod, 40)
         && data.scheduledReleaseUtc is timestamp
-        && (data.sourcePublishedUtc == null || data.sourcePublishedUtc is timestamp)
+        && (data.sourcePublishedUtc == null || (data.sourcePublishedUtc is timestamp && data.sourcePublishedUtc <= request.time))
         && (data.collectedUtc == null || data.collectedUtc is timestamp)
         && isNullableNumber(data.actualValue)
         && isNullableNumber(data.revisedFromValue)
@@ -135,7 +135,13 @@ service cloud.firestore {
         && data.releaseStatus in ['scheduled', 'released', 'revised', 'missing']
         && (
           (data.releaseStatus in ['scheduled', 'missing'] && data.actualValue == null)
-          || (data.releaseStatus in ['released', 'revised'] && data.actualValue != null)
+          || (
+            data.releaseStatus in ['released', 'revised']
+            && data.actualValue != null
+            && data.sourceUrl != null
+            && data.sourcePublishedUtc != null
+            && data.collectedUtc != null
+          )
         )
         && isOptionalHttpsUrl(data.sourceUrl)
         && data.createdAt is timestamp
@@ -162,7 +168,8 @@ service cloud.firestore {
         && isNullableNumber(data.newValue)
         && data.newValue != null
         && data.sourcePublishedUtc is timestamp
-        && data.collectedUtc is timestamp
+        && data.sourcePublishedUtc <= request.time
+        && data.collectedUtc == request.time
         && isValidHttpsUrl(data.sourceUrl)
         && isOptionalString(data.revisionNote, 500)
         && data.createdAt is timestamp;
@@ -175,7 +182,34 @@ service cloud.firestore {
         && revDoc.revisionNumber == nextRelease.revisionNumber
         && revDoc.previousValue == prevRelease.actualValue
         && revDoc.newValue == nextRelease.actualValue
+        && revDoc.sourcePublishedUtc == nextRelease.sourcePublishedUtc
+        && revDoc.sourceUrl == nextRelease.sourceUrl
+        && revDoc.collectedUtc == request.time
         && revDoc.createdAt == request.time;
+    }
+
+    function hasValidRevisionAfter(releaseId, nextRelease, prevRelease) {
+      let revPath = /databases/$(database)/documents/economic_releases/$(releaseId)/revisions/$(nextRelease.latestRevisionId);
+      return existsAfter(revPath)
+        && hasMatchingRevisionAfter(releaseId, nextRelease, prevRelease, getAfter(revPath).data);
+    }
+
+    function matchesParentReleaseAfterData(revData, parentAfter) {
+      return parentAfter.releaseStatus == 'revised'
+        && parentAfter.latestRevisionId == revData.id
+        && parentAfter.indicatorId == revData.indicatorId
+        && parentAfter.revisionNumber == revData.revisionNumber
+        && parentAfter.actualValue == revData.newValue
+        && parentAfter.sourcePublishedUtc == revData.sourcePublishedUtc
+        && parentAfter.sourceUrl == revData.sourceUrl
+        && parentAfter.collectedUtc == request.time;
+    }
+
+    function hasMatchingParentReleaseAfter(releaseId, revData) {
+      let parentPath = /databases/$(database)/documents/economic_releases/$(releaseId);
+      return exists(parentPath)
+        && existsAfter(parentPath)
+        && matchesParentReleaseAfterData(revData, getAfter(parentPath).data);
     }
 
     function isValidResearchEvidence(data) {
@@ -699,6 +733,43 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isCanonicalSummaryIdForPrefix(summaryId, prefix, data) {
+      return (
+          data.metricScope == 'economic_forecast'
+          && summaryId == (prefix + '__' + data.indicatorScope + '__economic_forecast')
+        )
+        || (
+          data.metricScope == 'usd_reaction'
+          && (
+            summaryId == (prefix + '__' + data.indicatorScope + '__usd_reaction__15m')
+            || summaryId == (prefix + '__' + data.indicatorScope + '__usd_reaction__30m')
+            || summaryId == (prefix + '__' + data.indicatorScope + '__usd_reaction__1h')
+            || summaryId == (prefix + '__' + data.indicatorScope + '__usd_reaction__4h')
+          )
+        );
+    }
+
+    function isCanonicalVerifiedSummaryId(summaryId, data) {
+      return (
+          data.ownerUid == null
+          && isCanonicalSummaryIdForPrefix(summaryId, 'verified__shared', data)
+        )
+        || (
+          data.ownerUid is string
+          && data.ownerUid != 'shared'
+          && isCanonicalSummaryIdForPrefix(summaryId, 'verified__' + data.ownerUid, data)
+        );
+    }
+
+    function isValidVerifiedAccuracySummary(summaryId, data) {
+      return isValidAccuracySummary(data, 'admin_verified')
+        && data.id == summaryId
+        && isCanonicalVerifiedSummaryId(summaryId, data)
+        && hasConsistentAccuracyRate(data)
+        && data.lastComputedUtc == request.time
+        && data.updatedAt == request.time;
+    }
+
     function hasValidSummaryIndicatorScope(indicatorScope) {
       return indicatorScope == 'ALL_USD'
         || exists(/databases/$(database)/documents/indicators/$(indicatorScope));
@@ -768,6 +839,7 @@ service cloud.firestore {
         && incoming().revisedFromValue == null
         && incoming().latestRevisionId == null
         && incoming().releaseStatus in ['scheduled', 'released']
+        && (incoming().releaseStatus != 'released' || incoming().collectedUtc == request.time)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/indicators/$(incoming().indicatorId));
@@ -791,6 +863,7 @@ service cloud.firestore {
             && incoming().revisionNumber == 0
             && incoming().revisedFromValue == null
             && incoming().latestRevisionId == null
+            && incoming().collectedUtc == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'actualValue', 'sourcePublishedUtc', 'collectedUtc',
               'releaseStatus', 'sourceUrl', 'updatedAt'
@@ -803,6 +876,7 @@ service cloud.firestore {
             && existing().actualValue == null
             && incoming().releaseStatus == 'missing'
             && incoming().actualValue == null
+            && incoming().collectedUtc == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'releaseStatus', 'collectedUtc', 'updatedAt'
             ])
@@ -817,16 +891,12 @@ service cloud.firestore {
             && incoming().revisedFromValue == existing().actualValue
             && incoming().revisionNumber == existing().revisionNumber + 1
             && incoming().latestRevisionId != null
+            && incoming().collectedUtc == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'actualValue', 'revisedFromValue', 'revisionNumber', 'latestRevisionId',
               'sourcePublishedUtc', 'collectedUtc', 'releaseStatus', 'sourceUrl', 'updatedAt'
             ])
-            && hasMatchingRevisionAfter(
-              releaseId,
-              incoming(),
-              existing(),
-              getAfter(/databases/$(database)/documents/economic_releases/$(releaseId)/revisions/$(incoming().latestRevisionId)).data
-            )
+            && hasValidRevisionAfter(releaseId, incoming(), existing())
           )
         );
 
@@ -842,10 +912,7 @@ service cloud.firestore {
           && incoming().id == revisionId
           && incoming().releaseId == releaseId
           && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/economic_releases/$(releaseId))
-          && getAfter(/databases/$(database)/documents/economic_releases/$(releaseId)).data.latestRevisionId == revisionId
-          && getAfter(/databases/$(database)/documents/economic_releases/$(releaseId)).data.revisionNumber == incoming().revisionNumber
-          && getAfter(/databases/$(database)/documents/economic_releases/$(releaseId)).data.actualValue == incoming().newValue;
+          && hasMatchingParentReleaseAfter(releaseId, incoming());
         allow update, delete: if false;
       }
     }
@@ -994,6 +1061,19 @@ service cloud.firestore {
         && existing().lockState == 'draft';
     }
 
+    function hasMatchingSnapshotRelease(snapData) {
+      let relPath = /databases/$(database)/documents/economic_releases/$(snapData.releaseId);
+      return exists(relPath)
+        && get(relPath).data.indicatorId == snapData.indicatorId;
+    }
+
+    function hasValidSnapshotUpdateFields(nextSnap, prevSnap) {
+      return nextSnap.diff(prevSnap).affectedKeys().hasOnly([
+        'priceAtRelease', 'priceAt15m', 'priceAt30m', 'priceAt1h', 'priceAt4h',
+        'updatedAt'
+      ]);
+    }
+
     // Shared Verified Market Snapshots (Admin Write / Verified User Read)
     match /shared_market_snapshots/{snapshotId} {
       allow get: if isVerifiedUser() && isValidId(snapshotId);
@@ -1002,10 +1082,13 @@ service cloud.firestore {
         && isValidId(snapshotId)
         && isValidMarketSnapshot(incoming(), 'admin_verified')
         && incoming().id == snapshotId
+        && incoming().id == (incoming().releaseId + '__' + incoming().pairSymbol)
         && incoming().ownerUid == null
+        && incoming().releaseTimestampUtc <= request.time
+        && incoming().collectedUtc == request.time
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/economic_releases/$(incoming().releaseId));
+        && hasMatchingSnapshotRelease(incoming());
       allow update: if isAdmin()
         && isValidId(snapshotId)
         && isValidMarketSnapshot(incoming(), 'admin_verified')
@@ -1014,8 +1097,13 @@ service cloud.firestore {
         && incoming().releaseId == existing().releaseId
         && incoming().indicatorId == existing().indicatorId
         && incoming().pairSymbol == existing().pairSymbol
+        && incoming().sourceName == existing().sourceName
+        && incoming().sourceUrl == existing().sourceUrl
+        && incoming().releaseTimestampUtc == existing().releaseTimestampUtc
+        && incoming().collectedUtc == existing().collectedUtc
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && hasValidSnapshotUpdateFields(incoming(), existing())
         && hasImmutableExistingPrices(incoming(), existing());
       allow delete: if false;
     }
@@ -1030,10 +1118,13 @@ service cloud.firestore {
         && isValidId(snapshotId)
         && isValidMarketSnapshot(incoming(), 'personal_unverified')
         && incoming().id == snapshotId
+        && incoming().id == (incoming().ownerUid + '__' + incoming().releaseId + '__' + incoming().pairSymbol)
         && incoming().ownerUid == request.auth.uid
+        && incoming().releaseTimestampUtc <= request.time
+        && incoming().collectedUtc == request.time
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/economic_releases/$(incoming().releaseId));
+        && hasMatchingSnapshotRelease(incoming());
       allow update: if isVerifiedUser()
         && isValidId(snapshotId)
         && isValidMarketSnapshot(incoming(), 'personal_unverified')
@@ -1043,8 +1134,13 @@ service cloud.firestore {
         && incoming().releaseId == existing().releaseId
         && incoming().indicatorId == existing().indicatorId
         && incoming().pairSymbol == existing().pairSymbol
+        && incoming().sourceName == existing().sourceName
+        && incoming().sourceUrl == existing().sourceUrl
+        && incoming().releaseTimestampUtc == existing().releaseTimestampUtc
+        && incoming().collectedUtc == existing().collectedUtc
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && hasValidSnapshotUpdateFields(incoming(), existing())
         && hasImmutableExistingPrices(incoming(), existing());
       allow delete: if false;
     }
@@ -1165,18 +1261,21 @@ service cloud.firestore {
       allow list: if isVerifiedUser();
       allow create: if isAdmin()
         && isValidId(summaryId)
-        && isValidAccuracySummary(incoming(), 'admin_verified')
-        && incoming().id == summaryId
-        && incoming().updatedAt == request.time;
+        && isValidVerifiedAccuracySummary(summaryId, incoming())
+        && hasValidSummaryIndicatorScope(incoming().indicatorScope);
       allow update: if isAdmin()
         && isValidId(summaryId)
-        && isValidAccuracySummary(incoming(), 'admin_verified')
+        && isValidVerifiedAccuracySummary(summaryId, incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().indicatorScope == existing().indicatorScope
         && incoming().metricScope == existing().metricScope
         && incoming().verificationTier == existing().verificationTier
-        && incoming().updatedAt == request.time;
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalEvaluated', 'correctCount', 'incorrectCount', 'inconclusiveCount',
+          'accuracyRate', 'lastComputedUtc', 'updatedAt'
+        ])
+        && hasValidSummaryIndicatorScope(incoming().indicatorScope);
       allow delete: if false;
     }
   }
