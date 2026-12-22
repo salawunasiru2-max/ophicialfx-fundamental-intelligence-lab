@@ -22,8 +22,10 @@ import {
   aggregateAccuracySummaries,
   buildAccuracySummaryId,
   buildRevisionAwareEvaluationId,
+  DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
   extractSnapshotPriceForHorizon,
   normalizePairSymbol,
+  resolveUsdPairQuoteConvention,
   scoreEconomicForecast,
   scoreUsdMarketReaction,
   USD_REACTION_HORIZON_MS,
@@ -1071,11 +1073,11 @@ export function buildEvaluationRecordCreatePayload(
     input.usdNeutralDeadbandPct !== undefined &&
     (typeof input.usdNeutralDeadbandPct !== 'number' ||
       !Number.isFinite(input.usdNeutralDeadbandPct) ||
-      input.usdNeutralDeadbandPct < 0)
+      input.usdNeutralDeadbandPct !== DEFAULT_USD_NEUTRAL_DEADBAND_PCT)
   ) {
     return fail(
       'INVALID_SCORING_PARAMETER',
-      `usdNeutralDeadbandPct must be a finite non-negative number, received "${String(input.usdNeutralDeadbandPct)}".`,
+      `usdNeutralDeadbandPct must match canonical DEFAULT_USD_NEUTRAL_DEADBAND_PCT (${DEFAULT_USD_NEUTRAL_DEADBAND_PCT}), received "${String(input.usdNeutralDeadbandPct)}".`,
     );
   }
 
@@ -1088,6 +1090,24 @@ export function buildEvaluationRecordCreatePayload(
       'INVALID_SCORING_PARAMETER',
       `Invalid usdQuoteConvention "${String(input.usdQuoteConvention)}".`,
     );
+  }
+
+  if (input.usdQuoteConvention !== undefined && snapshot !== null) {
+    const canonicalConvention = resolveUsdPairQuoteConvention(
+      snapshot.pairSymbol,
+    );
+    if (canonicalConvention === null) {
+      return fail(
+        'INVALID_SCORING_PARAMETER',
+        `Cannot apply explicit usdQuoteConvention "${input.usdQuoteConvention}" to unknown pair "${snapshot.pairSymbol}".`,
+      );
+    }
+    if (input.usdQuoteConvention !== canonicalConvention) {
+      return fail(
+        'INVALID_SCORING_PARAMETER',
+        `usdQuoteConvention "${input.usdQuoteConvention}" does not match canonical convention "${canonicalConvention}" for pair "${snapshot.pairSymbol}".`,
+      );
+    }
   }
 
   let resolvedSnapshotSource: EvaluationSnapshotSource;

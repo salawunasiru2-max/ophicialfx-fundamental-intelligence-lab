@@ -679,6 +679,172 @@ describe('evaluationPayloadBuilder (Step E1-A)', () => {
       expect(backdatedRes.data.payload.usdReactionOutcome).toBe('pending');
       expect(backdatedRes.data.payload.usdHorizonChangePct).toBeNull();
     });
+
+    it('enforces canonical USD deadband (0.05%) and canonical 14-pair quote conventions for direct callers (Phase 4)', () => {
+      const asOfMs = RELEASE_UTC_MS + 30 * 60 * 1000;
+
+      // 1. Default / omitted canonical parameters succeed with 17-field schema
+      const omittedRes = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast({ usdDirectionPrediction: 'bullish' }),
+        release: makePublishedRelease(),
+        snapshot: makeSharedSnapshot({
+          pairSymbol: 'DXY',
+          priceAtRelease: 100,
+          priceAt15m: 100.2,
+        }),
+        evaluationAsOfUtcMs: asOfMs,
+      });
+      expect(omittedRes.ok).toBe(true);
+      if (omittedRes.ok) {
+        expect(Object.keys(omittedRes.data.payload)).toHaveLength(17);
+        expect(omittedRes.data.payload.usdReactionOutcome).toBe('correct');
+        expect(
+          omittedRes.data.usdReactionScore?.appliedNeutralDeadbandPct,
+        ).toBe(0.05);
+        expect(
+          omittedRes.data.usdReactionScore?.appliedQuoteConvention,
+        ).toBe('usd_strengthens_with_price');
+      }
+
+      // 2. Explicit canonical 0.05 deadband succeeds
+      const canonicalDeadbandRes = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast({ usdDirectionPrediction: 'neutral' }),
+        release: makePublishedRelease(),
+        snapshot: makeSharedSnapshot({
+          pairSymbol: 'DXY',
+          priceAtRelease: 100,
+          priceAt15m: 100.05,
+        }),
+        evaluationAsOfUtcMs: asOfMs,
+        usdNeutralDeadbandPct: 0.05,
+      });
+      expect(canonicalDeadbandRes.ok).toBe(true);
+      if (canonicalDeadbandRes.ok) {
+        expect(canonicalDeadbandRes.data.payload.usdReactionOutcome).toBe(
+          'correct',
+        );
+      }
+
+      // 3. Non-canonical deadbands rejected deterministically with INVALID_SCORING_PARAMETER
+      for (const badDeadband of [0, 0.01, 0.0499, 0.0501, 0.1, 1, -0.05, Number.POSITIVE_INFINITY]) {
+        const res = buildEvaluationRecordCreatePayload({
+          mode: 'personal',
+          evaluatorUid: 'researcher_a',
+          horizon: '15m',
+          forecast: makeLockedForecast(),
+          release: makePublishedRelease(),
+          snapshot: makeSharedSnapshot(),
+          evaluationAsOfUtcMs: asOfMs,
+          usdNeutralDeadbandPct: badDeadband,
+        });
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.error.code).toBe('INVALID_SCORING_PARAMETER');
+        }
+      }
+
+      // 4. Correct explicit direct-pair convention succeeds
+      const directRes = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast({ usdDirectionPrediction: 'bullish' }),
+        release: makePublishedRelease(),
+        snapshot: makeSharedSnapshot({
+          pairSymbol: 'USDJPY',
+          priceAtRelease: 150,
+          priceAt15m: 150.3,
+        }),
+        evaluationAsOfUtcMs: asOfMs,
+        usdQuoteConvention: 'usd_strengthens_with_price',
+      });
+      expect(directRes.ok).toBe(true);
+      if (directRes.ok) {
+        expect(Object.keys(directRes.data.payload)).toHaveLength(17);
+        expect(directRes.data.payload.usdReactionOutcome).toBe('correct');
+      }
+
+      // 5. Correct explicit inverse-pair convention succeeds
+      const inverseRes = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast({ usdDirectionPrediction: 'bullish' }),
+        release: makePublishedRelease(),
+        snapshot: makePersonalSnapshot({
+          pairSymbol: 'EURUSD',
+          priceAtRelease: 1.08,
+          priceAt15m: 1.0746,
+        }),
+        evaluationAsOfUtcMs: asOfMs,
+        usdQuoteConvention: 'usd_weakens_with_price',
+      });
+      expect(inverseRes.ok).toBe(true);
+      if (inverseRes.ok) {
+        expect(Object.keys(inverseRes.data.payload)).toHaveLength(17);
+        expect(inverseRes.data.payload.usdReactionOutcome).toBe('correct');
+        expect(inverseRes.data.payload.usdHorizonChangePct).toBeCloseTo(
+          -0.5,
+          6,
+        );
+      }
+
+      // 6. Incorrect explicit convention rejected for both direct and inverse pairs
+      const wrongDirectRes = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast(),
+        release: makePublishedRelease(),
+        snapshot: makeSharedSnapshot({ pairSymbol: 'DXY' }),
+        evaluationAsOfUtcMs: asOfMs,
+        usdQuoteConvention: 'usd_weakens_with_price',
+      });
+      expect(wrongDirectRes.ok).toBe(false);
+      if (!wrongDirectRes.ok) {
+        expect(wrongDirectRes.error.code).toBe('INVALID_SCORING_PARAMETER');
+      }
+
+      const wrongInverseRes = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast(),
+        release: makePublishedRelease(),
+        snapshot: makePersonalSnapshot({ pairSymbol: 'EURUSD' }),
+        evaluationAsOfUtcMs: asOfMs,
+        usdQuoteConvention: 'usd_strengthens_with_price',
+      });
+      expect(wrongInverseRes.ok).toBe(false);
+      if (!wrongInverseRes.ok) {
+        expect(wrongInverseRes.error.code).toBe('INVALID_SCORING_PARAMETER');
+      }
+
+      // 7. Explicit convention on an unknown pair rejected with INVALID_SCORING_PARAMETER
+      const unknownPairRes = buildEvaluationRecordCreatePayload({
+        mode: 'personal',
+        evaluatorUid: 'researcher_a',
+        horizon: '15m',
+        forecast: makeLockedForecast(),
+        release: makePublishedRelease(),
+        snapshot: makePersonalSnapshot({
+          id: 'researcher_a__usd-nfp__2026-11__USDBRL',
+          pairSymbol: 'USDBRL',
+        }),
+        evaluationAsOfUtcMs: asOfMs,
+        usdQuoteConvention: 'usd_strengthens_with_price',
+      });
+      expect(unknownPairRes.ok).toBe(false);
+      if (!unknownPairRes.ok) {
+        expect(unknownPairRes.error.code).toBe('INVALID_SCORING_PARAMETER');
+      }
+    });
   });
 
   describe('3. Accuracy summary payload builders (personal & verified)', () => {

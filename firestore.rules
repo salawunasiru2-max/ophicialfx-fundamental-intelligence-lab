@@ -339,31 +339,6 @@ service cloud.firestore {
         && (forecastData.releaseId == null || forecastData.releaseId == evalData.releaseId);
     }
 
-    function hasValidEvaluationSources(evalData, forecastData, releaseData) {
-      return hasValidBaseEvaluationSources(evalData, forecastData, releaseData)
-        && (
-          !(evalData.economicOutcome in ['correct', 'incorrect'])
-          || (releaseData.actualValue != null && forecastData.forecastValue != null)
-        );
-    }
-
-    function hasValidSnapshotHorizon(evalData, snapData) {
-      return snapData.releaseId == evalData.releaseId
-        && snapData.indicatorId == evalData.indicatorId
-        && (
-          !(evalData.usdReactionOutcome in ['correct', 'incorrect'])
-          || (
-            snapData.priceAtRelease != null
-            && (
-              (evalData.evaluationHorizon == '15m' && snapData.priceAt15m != null)
-              || (evalData.evaluationHorizon == '30m' && snapData.priceAt30m != null)
-              || (evalData.evaluationHorizon == '1h' && snapData.priceAt1h != null)
-              || (evalData.evaluationHorizon == '4h' && snapData.priceAt4h != null)
-            )
-          )
-        );
-    }
-
     function horizonDuration(horizon) {
       return {
         '15m': duration.value(15, 'm'),
@@ -508,14 +483,8 @@ service cloud.firestore {
 
     function hasValidUsdPriceChangeMath(evalData, forecastData, pairSymbol, pRel, pHorizon) {
       let expectedPct = ((pHorizon - pRel) / pRel) * 100.0;
-      let normPair = normalizeUsdPairSymbol(pairSymbol);
-      let isDirect = normPair in [
-        'DXY', 'USDJPY', 'USDCAD', 'USDCHF', 'USDMXN', 'USDSGD',
-        'USDNOK', 'USDSEK', 'USDTRY', 'USDZAR'
-      ];
-      let isInverse = normPair in [
-        'EURUSD', 'GBPUSD', 'AUDUSD', 'NZDUSD'
-      ];
+      let isDirect = isDirectUsdReactionPair(pairSymbol);
+      let isInverse = isInverseUsdReactionPair(pairSymbol);
       let effPct = isDirect ? expectedPct : -expectedPct;
       let observedDir = observedUsdDirectionFromEffectivePct(effPct);
       let pct = evalData.usdHorizonChangePct;
