@@ -1684,21 +1684,21 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       const backdatedCollected = Timestamp.fromDate(new Date('2026-11-06T13:35:00Z'));
       const futureReleaseTs = Timestamp.fromMillis(Date.now() + 86_400_000);
 
-      const sharedId = `${RELEASE_ID}__DXY`;
-      const personalId = `${USER_A_UID}__${RELEASE_ID}__DXY`;
+      const sharedId = `${RELEASE_ID}__USDCAD`;
+      const personalId = `${USER_A_UID}__${RELEASE_ID}__USDCAD`;
 
       const buildShared = (id = sharedId, overrides: Record<string, unknown> = {}) => ({
         id,
         ownerUid: null,
         releaseId: RELEASE_ID,
         indicatorId: INDICATOR_ID,
-        pairSymbol: 'DXY',
+        pairSymbol: 'USDCAD',
         verificationStatus: 'admin_verified',
         sourceName: 'Verified Reference Feed',
-        sourceUrl: 'https://example.org/dxy-f08',
+        sourceUrl: 'https://example.org/usdcad-f08',
         releaseTimestampUtc: pastReleaseTs,
         collectedUtc: serverTimestamp(),
-        priceAtRelease: 104.2,
+        priceAtRelease: 1.352,
         priceAt15m: null,
         priceAt30m: null,
         priceAt1h: null,
@@ -1713,13 +1713,13 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         ownerUid: USER_A_UID,
         releaseId: RELEASE_ID,
         indicatorId: INDICATOR_ID,
-        pairSymbol: 'DXY',
+        pairSymbol: 'USDCAD',
         verificationStatus: 'personal_unverified',
         sourceName: 'Researcher A Feed',
-        sourceUrl: 'https://example.org/dxy-personal-f08',
+        sourceUrl: 'https://example.org/usdcad-personal-f08',
         releaseTimestampUtc: pastReleaseTs,
         collectedUtc: serverTimestamp(),
-        priceAtRelease: 104.25,
+        priceAtRelease: 1.3525,
         priceAt15m: null,
         priceAt30m: null,
         priceAt1h: null,
@@ -1754,13 +1754,13 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       );
 
       // 4. Non-canonical snapshot IDs rejected (shared & personal)
-      const badSharedIds = ['custom-shared-id', `${RELEASE_ID}__EURUSD`, `${USER_A_UID}__${RELEASE_ID}__DXY`];
+      const badSharedIds = ['custom-shared-id', `${RELEASE_ID}__USDCHF`, `${USER_A_UID}__${RELEASE_ID}__USDCAD`];
       for (const badId of badSharedIds) {
         await assertFails(
           setDoc(doc(adminDb, 'shared_market_snapshots', badId), buildShared(badId)),
         );
       }
-      const badPersonalIds = ['custom-personal-id', `${RELEASE_ID}__DXY`, `${USER_B_UID}__${RELEASE_ID}__DXY`, `${USER_A_UID}__${RELEASE_ID}__EURUSD`];
+      const badPersonalIds = ['custom-personal-id', `${RELEASE_ID}__USDCAD`, `${USER_B_UID}__${RELEASE_ID}__USDCAD`, `${USER_A_UID}__${RELEASE_ID}__USDCHF`];
       for (const badId of badPersonalIds) {
         await assertFails(
           setDoc(doc(userADb, 'personal_market_snapshots', badId), buildPersonal(badId)),
@@ -1772,6 +1772,9 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
       const personalRef = doc(userADb, 'personal_market_snapshots', personalId);
       await assertSucceeds(setDoc(sharedRef, buildShared()));
       await assertSucceeds(setDoc(personalRef, buildPersonal()));
+
+      // Ensure serverTimestamp() advances beyond creation time so collectedUtc mutation is detected reliably
+      await new Promise((resolve) => setTimeout(resolve, 15));
 
       // 6. Provenance, metadata, and unauthorized extra-field updates rejected (shared & personal)
       const forbiddenUpdatePatches: Array<Record<string, unknown>> = [
@@ -1789,10 +1792,10 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
 
       // 7. Legitimate null-only price-slot backfill updates succeed (shared & personal)
       await assertSucceeds(
-        updateDoc(sharedRef, { priceAt15m: 104.35, updatedAt: serverTimestamp() }),
+        updateDoc(sharedRef, { priceAt15m: 1.3535, updatedAt: serverTimestamp() }),
       );
       await assertSucceeds(
-        updateDoc(personalRef, { priceAt15m: 104.4, updatedAt: serverTimestamp() }),
+        updateDoc(personalRef, { priceAt15m: 1.354, updatedAt: serverTimestamp() }),
       );
     });
 
