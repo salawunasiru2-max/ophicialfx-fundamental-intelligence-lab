@@ -1225,6 +1225,49 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function hasValidVerifiedUsdReaction(evalData, forecastData, releaseData) {
+      return evalData.snapshotSource == 'shared'
+        && (
+          (
+            evalData.snapshotId != null
+            && evalSharedPersonalSnapshot(
+              evalData,
+              forecastData,
+              releaseData,
+              /databases/$(database)/documents/shared_market_snapshots/$(evalData.snapshotId)
+            )
+          ) || (
+            evalData.snapshotId == null
+            && evalData.usdHorizonChangePct == null
+            && (
+              evalData.usdReactionOutcome == 'pending'
+              || (
+                evalData.usdReactionOutcome == 'inconclusive'
+                && isReleaseAnchorDurationElapsed(releaseData, horizonDuration(evalData.evaluationHorizon))
+              )
+            )
+          )
+        );
+    }
+
+    function isValidVerifiedOutcomeLinks(evalData, forecastPath, releasePath) {
+      let forecastData = get(forecastPath).data;
+      let releaseData = get(releasePath).data;
+      return evalData.ownerUid == forecastData.ownerUid
+        && isCanonicalPersonalEvaluationId(evalData, releaseData)
+        && hasValidBaseEvaluationSources(evalData, forecastData, releaseData)
+        && hasValidPersonalEconomicEvaluation(evalData, forecastData, releaseData)
+        && hasValidVerifiedUsdReaction(evalData, forecastData, releaseData);
+    }
+
+    function hasValidVerifiedOutcomeDocs(evalData) {
+      let forecastPath = /databases/$(database)/documents/pre_release_forecasts/$(evalData.forecastId);
+      let releasePath = /databases/$(database)/documents/economic_releases/$(evalData.releaseId);
+      return exists(forecastPath)
+        && exists(releasePath)
+        && isValidVerifiedOutcomeLinks(evalData, forecastPath, releasePath);
+    }
+
     // Admin-Verified Outcomes & Accuracy Summaries (Audit-Locked)
     match /verified_outcomes/{outcomeId} {
       allow get: if isVerifiedUser() && isValidId(outcomeId);
@@ -1233,26 +1276,10 @@ service cloud.firestore {
         && isValidId(outcomeId)
         && isValidEvaluationRecord(incoming(), 'admin_verified', 'admin_audit')
         && incoming().id == outcomeId
-        && incoming().ownerUid == get(/databases/$(database)/documents/pre_release_forecasts/$(incoming().forecastId)).data.ownerUid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && incoming().evaluatedAt == request.time
-        && hasValidEvaluationSources(
-          incoming(),
-          get(/databases/$(database)/documents/pre_release_forecasts/$(incoming().forecastId)).data,
-          get(/databases/$(database)/documents/economic_releases/$(incoming().releaseId)).data
-        )
-        && (
-          !(incoming().usdReactionOutcome in ['correct', 'incorrect'])
-          || (
-            incoming().snapshotId != null
-            && incoming().snapshotSource == 'shared'
-            && hasValidSnapshotHorizon(
-              incoming(),
-              get(/databases/$(database)/documents/shared_market_snapshots/$(incoming().snapshotId)).data
-            )
-          )
-        );
+        && hasValidVerifiedOutcomeDocs(incoming());
       allow update, delete: if false;
     }
 

@@ -1849,9 +1849,10 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
         }),
       );
 
+      const validVerifiedId = `${lockedForecastId}__rev0__15m`;
       await assertSucceeds(
-        setDoc(doc(adminDb, 'verified_outcomes', 'admin-verified-valid'), {
-          id: 'admin-verified-valid',
+        setDoc(doc(adminDb, 'verified_outcomes', validVerifiedId), {
+          id: validVerifiedId,
           ownerUid: USER_A_UID,
           forecastId: lockedForecastId,
           releaseId: RELEASE_ID,
@@ -1873,11 +1874,11 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
 
       // Verified outcomes are audit-locked
       await assertFails(
-        updateDoc(doc(adminDb, 'verified_outcomes', 'admin-verified-valid'), {
+        updateDoc(doc(adminDb, 'verified_outcomes', validVerifiedId), {
           economicOutcome: 'incorrect',
         }),
       );
-      await assertFails(deleteDoc(doc(adminDb, 'verified_outcomes', 'admin-verified-valid')));
+      await assertFails(deleteDoc(doc(adminDb, 'verified_outcomes', validVerifiedId)));
 
       // Cannot omit economicErrorAmount on correct/incorrect economicOutcome
       await assertFails(
@@ -3649,6 +3650,442 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
             economicOutcome: 'incorrect',
             economicErrorAmount: 35,
             usdHorizonChangePct: 0.355,
+          }),
+        ),
+      );
+    });
+
+    it('enforces F-04 /verified_outcomes integrity: canonical IDs, existence guards, economic math, shared snapshot provenance, pending/inconclusive restrictions, and late-published/backfilled workflows', async () => {
+      const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
+      const fixedPast = Timestamp.fromDate(new Date('2026-11-05T12:00:00Z'));
+      const futureForecastId = `${USER_A_UID}__${INDICATOR_ID}__2099-01-f04`;
+      const pointExactForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f04-exact`;
+      const rangeOnlyForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f04-range`;
+      const lateReleaseId = `${INDICATOR_ID}__2026-11-f04-late`;
+      const lateForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f04-late`;
+      const lateSnapId = `${lateReleaseId}__DXY`;
+      const otherReleaseSnapId = `${RELEASE_MISSING_ACTUAL_ID}__DXY`;
+
+      const lateScheduledUtc = Timestamp.fromMillis(Date.now() - 2 * 3600_000);
+      const latePublishedUtc = Timestamp.fromMillis(Date.now() - 20 * 60_000);
+      const backfilledCollectedUtc = Timestamp.fromMillis(Date.now() - 60_000);
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+
+        await setDoc(doc(db, 'pre_release_forecasts', futureForecastId), {
+          id: futureForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_FUTURE_ID,
+          referencePeriod: '2099-01',
+          forecastValue: 200,
+          forecastRangeLow: 185,
+          forecastRangeHigh: 215,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'F-04 future release forecast.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'pre_release_forecasts', pointExactForecastId), {
+          id: pointExactForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: 215,
+          forecastRangeLow: null,
+          forecastRangeHigh: null,
+          economicBias: 'inline',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'F-04 exact point match forecast.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'pre_release_forecasts', rangeOnlyForecastId), {
+          id: rangeOnlyForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: RELEASE_ID,
+          referencePeriod: '2026-11',
+          forecastValue: null,
+          forecastRangeLow: 190,
+          forecastRangeHigh: 230,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'F-04 range-only forecast.',
+          lockState: 'locked',
+          createdAt: fixedPast,
+          updatedAt: fixedPast,
+          lockedAt: fixedPast,
+        });
+
+        await setDoc(doc(db, 'economic_releases', lateReleaseId), {
+          id: lateReleaseId,
+          indicatorId: INDICATOR_ID,
+          indicatorCode: 'NFP',
+          referencePeriod: '2026-11-f04-late',
+          scheduledReleaseUtc: lateScheduledUtc,
+          sourcePublishedUtc: latePublishedUtc,
+          collectedUtc: latePublishedUtc,
+          actualValue: 220,
+          revisedFromValue: null,
+          revisionNumber: 0,
+          latestRevisionId: null,
+          unitLabel: 'Thousands of Jobs (MoM)',
+          releaseStatus: 'released',
+          sourceUrl: 'https://www.bls.gov/news.release/empsit.nr0.htm',
+          createdAt: lateScheduledUtc,
+          updatedAt: latePublishedUtc,
+        });
+
+        await setDoc(doc(db, 'pre_release_forecasts', lateForecastId), {
+          id: lateForecastId,
+          ownerUid: USER_A_UID,
+          indicatorId: INDICATOR_ID,
+          releaseId: lateReleaseId,
+          referencePeriod: '2026-11-f04-late',
+          forecastValue: 210,
+          forecastRangeLow: 200,
+          forecastRangeHigh: 230,
+          economicBias: 'above_consensus',
+          usdDirectionPrediction: 'bullish',
+          usdPairScope: 'DXY',
+          confidenceNote: 'F-04 late-published forecast.',
+          lockState: 'locked',
+          createdAt: lateScheduledUtc,
+          updatedAt: lateScheduledUtc,
+          lockedAt: lateScheduledUtc,
+        });
+
+        await setDoc(doc(db, 'shared_market_snapshots', lateSnapId), {
+          id: lateSnapId,
+          ownerUid: null,
+          releaseId: lateReleaseId,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'DXY',
+          verificationStatus: 'admin_verified',
+          sourceName: 'Verified Reference Feed',
+          sourceUrl: 'https://example.org/dxy-f04-late',
+          releaseTimestampUtc: latePublishedUtc,
+          collectedUtc: backfilledCollectedUtc,
+          priceAtRelease: 100,
+          priceAt15m: 100.5,
+          priceAt30m: null,
+          priceAt1h: null,
+          priceAt4h: null,
+          createdAt: backfilledCollectedUtc,
+          updatedAt: backfilledCollectedUtc,
+        });
+
+        await setDoc(doc(db, 'shared_market_snapshots', otherReleaseSnapId), {
+          id: otherReleaseSnapId,
+          ownerUid: null,
+          releaseId: RELEASE_MISSING_ACTUAL_ID,
+          indicatorId: INDICATOR_ID,
+          pairSymbol: 'DXY',
+          verificationStatus: 'admin_verified',
+          sourceName: 'Verified Reference Feed',
+          sourceUrl: 'https://example.org/dxy-f04-other',
+          releaseTimestampUtc: latePublishedUtc,
+          collectedUtc: backfilledCollectedUtc,
+          priceAtRelease: 104.25,
+          priceAt15m: 104.62,
+          priceAt30m: null,
+          priceAt1h: null,
+          priceAt4h: null,
+          createdAt: backfilledCollectedUtc,
+          updatedAt: backfilledCollectedUtc,
+        });
+      });
+
+      const buildVerified = (id: string, overrides: Record<string, unknown> = {}) => ({
+        id,
+        ownerUid: USER_A_UID,
+        forecastId: lockedForecastId,
+        releaseId: RELEASE_ID,
+        snapshotSource: 'shared',
+        snapshotId: SHARED_SNAPSHOT_ID,
+        indicatorId: INDICATOR_ID,
+        evaluationHorizon: '15m',
+        economicOutcome: 'correct',
+        usdReactionOutcome: 'correct',
+        economicErrorAmount: 10,
+        usdHorizonChangePct: 0.355,
+        verificationTier: 'admin_verified',
+        evaluationSource: 'admin_audit',
+        evaluatedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        ...overrides,
+      });
+
+      // 1. Non-canonical outcome IDs & id mismatch rejected
+      const canonical15mId = `${lockedForecastId}__rev0__15m`;
+      await assertFails(
+        setDoc(doc(adminDb, 'verified_outcomes', 'custom-verified-id'), buildVerified('custom-verified-id')),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastId}__rev99__15m`),
+          buildVerified(`${lockedForecastId}__rev99__15m`),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastId}__rev0__1h`),
+          buildVerified(`${lockedForecastId}__rev0__1h`, { evaluationHorizon: '15m' }),
+        ),
+      );
+      await assertFails(
+        setDoc(doc(adminDb, 'verified_outcomes', canonical15mId), buildVerified('mismatched-doc-id')),
+      );
+
+      // 2. Missing referenced forecast, release, and shared snapshot documents rejected
+      const missingForecastId = 'missing-forecast-f04';
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${missingForecastId}__rev0__15m`),
+          buildVerified(`${missingForecastId}__rev0__15m`, { forecastId: missingForecastId }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', canonical15mId),
+          buildVerified(canonical15mId, { releaseId: 'missing-release-f04' }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', canonical15mId),
+          buildVerified(canonical15mId, { snapshotId: 'missing-shared-snap-f04' }),
+        ),
+      );
+
+      // 3. Invalid economic evaluation calculations rejected
+      await assertFails(
+        setDoc(doc(adminDb, 'verified_outcomes', canonical15mId), buildVerified(canonical15mId, { economicErrorAmount: 12 })),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', canonical15mId),
+          buildVerified(canonical15mId, { economicOutcome: 'incorrect' }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${pointExactForecastId}__rev0__15m`),
+          buildVerified(`${pointExactForecastId}__rev0__15m`, {
+            forecastId: pointExactForecastId,
+            economicOutcome: 'incorrect',
+            economicErrorAmount: 0,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastMissingReleaseId}__rev0__15m`),
+          buildVerified(`${lockedForecastMissingReleaseId}__rev0__15m`, {
+            forecastId: lockedForecastMissingReleaseId,
+            releaseId: RELEASE_MISSING_ACTUAL_ID,
+            snapshotId: null,
+            usdReactionOutcome: 'pending',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+
+      // 4. Invalid snapshot provenance & USD percentage math rejected
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', canonical15mId),
+          buildVerified(canonical15mId, {
+            snapshotSource: 'personal',
+            snapshotId: PERSONAL_SNAPSHOT_A_ID,
+            usdHorizonChangePct: 0.459,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastMissingReleaseId}__rev0__15m`),
+          buildVerified(`${lockedForecastMissingReleaseId}__rev0__15m`, {
+            forecastId: lockedForecastMissingReleaseId,
+            releaseId: RELEASE_MISSING_ACTUAL_ID,
+            snapshotSource: 'personal',
+            snapshotId: null,
+            economicOutcome: 'pending',
+            usdReactionOutcome: 'pending',
+            economicErrorAmount: null,
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', canonical15mId),
+          buildVerified(canonical15mId, {
+            snapshotSource: 'shared',
+            snapshotId: PERSONAL_SNAPSHOT_A_ID,
+            usdHorizonChangePct: 0.459,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', canonical15mId),
+          buildVerified(canonical15mId, { snapshotId: otherReleaseSnapId }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', canonical15mId),
+          buildVerified(canonical15mId, { usdHorizonChangePct: 0.9 }),
+        ),
+      );
+
+      // 5. Pending and inconclusive restrictions rejected
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastMissingReleaseId}__rev0__15m`),
+          buildVerified(`${lockedForecastMissingReleaseId}__rev0__15m`, {
+            forecastId: lockedForecastMissingReleaseId,
+            releaseId: RELEASE_MISSING_ACTUAL_ID,
+            snapshotId: null,
+            economicOutcome: 'pending',
+            usdReactionOutcome: 'pending',
+            economicErrorAmount: 5,
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${rangeOnlyForecastId}__rev0__15m`),
+          buildVerified(`${rangeOnlyForecastId}__rev0__15m`, {
+            forecastId: rangeOnlyForecastId,
+            economicOutcome: 'inconclusive',
+            economicErrorAmount: 0,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastMissingReleaseId}__rev0__15m`),
+          buildVerified(`${lockedForecastMissingReleaseId}__rev0__15m`, {
+            forecastId: lockedForecastMissingReleaseId,
+            releaseId: RELEASE_MISSING_ACTUAL_ID,
+            snapshotId: null,
+            economicOutcome: 'pending',
+            usdReactionOutcome: 'pending',
+            economicErrorAmount: null,
+            usdHorizonChangePct: 0.1,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastId}__rev0__1h`),
+          buildVerified(`${lockedForecastId}__rev0__1h`, {
+            snapshotId: SHARED_SNAPSHOT_PARTIAL_ID,
+            evaluationHorizon: '1h',
+            usdReactionOutcome: 'inconclusive',
+            usdHorizonChangePct: 0.2,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${futureForecastId}__rev0__15m`),
+          buildVerified(`${futureForecastId}__rev0__15m`, {
+            forecastId: futureForecastId,
+            releaseId: RELEASE_FUTURE_ID,
+            snapshotId: null,
+            economicOutcome: 'pending',
+            usdReactionOutcome: 'inconclusive',
+            economicErrorAmount: null,
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', canonical15mId),
+          buildVerified(canonical15mId, {
+            usdReactionOutcome: 'inconclusive',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+
+      // 6. Valid existing evaluation workflows & late-published/backfilled snapshots succeed
+      const validRef = doc(adminDb, 'verified_outcomes', canonical15mId);
+      await assertSucceeds(setDoc(validRef, buildVerified(canonical15mId)));
+      await assertFails(updateDoc(validRef, { economicOutcome: 'incorrect' }));
+      await assertFails(deleteDoc(validRef));
+
+      await assertSucceeds(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastMissingReleaseId}__rev0__15m`),
+          buildVerified(`${lockedForecastMissingReleaseId}__rev0__15m`, {
+            forecastId: lockedForecastMissingReleaseId,
+            releaseId: RELEASE_MISSING_ACTUAL_ID,
+            snapshotId: null,
+            economicOutcome: 'pending',
+            usdReactionOutcome: 'pending',
+            economicErrorAmount: null,
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastMissingReleaseId}__rev0__30m`),
+          buildVerified(`${lockedForecastMissingReleaseId}__rev0__30m`, {
+            forecastId: lockedForecastMissingReleaseId,
+            releaseId: RELEASE_MISSING_ACTUAL_ID,
+            snapshotId: null,
+            evaluationHorizon: '30m',
+            economicOutcome: 'pending',
+            usdReactionOutcome: 'inconclusive',
+            economicErrorAmount: null,
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lockedForecastId}__rev0__1h`),
+          buildVerified(`${lockedForecastId}__rev0__1h`, {
+            snapshotId: SHARED_SNAPSHOT_PARTIAL_ID,
+            evaluationHorizon: '1h',
+            usdReactionOutcome: 'inconclusive',
+            usdHorizonChangePct: null,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(adminDb, 'verified_outcomes', `${lateForecastId}__rev0__15m`),
+          buildVerified(`${lateForecastId}__rev0__15m`, {
+            forecastId: lateForecastId,
+            releaseId: lateReleaseId,
+            snapshotId: lateSnapId,
+            evaluationHorizon: '15m',
+            economicOutcome: 'correct',
+            usdReactionOutcome: 'correct',
+            economicErrorAmount: 10,
+            usdHorizonChangePct: 0.5,
           }),
         ),
       );
