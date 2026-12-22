@@ -150,7 +150,7 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. exposes exact UsdPairQuoteConvention values (usd_strengthens_with_price / usd_weakens_with_price) and applies them in preview & submit', async () => {
+  it('1. locks canonical 0.05% USD neutral deadband and 14-pair registry convention with no user override in preview & submit', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-10-02T13:00:00.000Z'));
 
@@ -170,41 +170,42 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
       priceAtRelease: 1.08,
       priceAt15m: 1.09,
     });
+    const unknownSnap = makeSnapshot({
+      id: 'usd-nfp__2026-09__USDBRL',
+      pairSymbol: 'USDBRL',
+      priceAtRelease: 5.0,
+      priceAt15m: 5.2,
+    });
 
     const { onPersistEvaluation } = renderPanel({
-      sharedSnapshots: [eurSnap, dxySnap],
+      sharedSnapshots: [eurSnap, dxySnap, unknownSnap],
     });
+
+    const deadbandInput = screen.getByLabelText(
+      /USD Deadband %/i,
+    ) as HTMLInputElement;
+    expect(deadbandInput).toBeDisabled();
+    expect(deadbandInput).toHaveAttribute('readonly');
+    expect(deadbandInput.value).toBe('0.05');
 
     const conventionSelect = screen.getByLabelText(
       /Pair Quote Convention/i,
     ) as HTMLSelectElement;
-    const optionValues = Array.from(conventionSelect.options).map(
-      (opt) => opt.value,
-    );
-    expect(optionValues).toEqual([
-      'auto',
-      'usd_strengthens_with_price',
-      'usd_weakens_with_price',
-    ]);
-    expect(optionValues).not.toContain('usd_base');
-    expect(optionValues).not.toContain('usd_quote');
+    expect(conventionSelect).toBeDisabled();
 
     // Attach EURUSD rising from 1.08 -> 1.09 while forecast is USD bullish.
-    // Under auto (usd_weakens_with_price), price up => USD weakened => Incorrect.
+    // Canonical convention (usd_weakens_with_price) => price up => USD weakened => Incorrect.
     await user.selectOptions(
       screen.getByLabelText(/Market Snapshot Reference/i),
       'shared:usd-nfp__2026-09__EURUSD',
     );
+    expect(conventionSelect.value).toBe('usd_weakens_with_price');
     const previewRegion = screen.getByText(/Forecast Scoring Preview/i)
       .closest('div.rounded-lg') as HTMLElement;
     const usdReactionCol = within(previewRegion)
       .getByText(/USD Reaction \(/i)
       .closest('div') as HTMLElement;
     expect(within(usdReactionCol).getByText('Incorrect')).toBeInTheDocument();
-
-    // Override to usd_strengthens_with_price => price up => USD strengthened => Correct.
-    await user.selectOptions(conventionSelect, 'usd_strengthens_with_price');
-    expect(within(usdReactionCol).getByText('Correct')).toBeInTheDocument();
 
     await user.click(
       screen.getByRole('button', { name: /Review Personal Evaluation/i }),
@@ -216,18 +217,21 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
     expect(onPersistEvaluation).toHaveBeenCalledWith(
       expect.objectContaining({
         snapshotId: 'usd-nfp__2026-09__EURUSD',
-        usdQuoteConvention: 'usd_strengthens_with_price',
+        usdNeutralDeadbandPct: 0.05,
         confirmWrite: true,
       }),
     );
+    expect(onPersistEvaluation.mock.calls[0][0]).not.toHaveProperty(
+      'usdQuoteConvention',
+    );
 
-    // Switch to DXY (rising 103 -> 104) and override to usd_weakens_with_price => Incorrect
+    // Switch to DXY (rising 103 -> 104) => canonical usd_strengthens_with_price => Correct.
     await user.selectOptions(
       screen.getByLabelText(/Market Snapshot Reference/i),
       'shared:usd-nfp__2026-09__DXY',
     );
-    await user.selectOptions(conventionSelect, 'usd_weakens_with_price');
-    expect(within(usdReactionCol).getByText('Incorrect')).toBeInTheDocument();
+    expect(conventionSelect.value).toBe('usd_strengthens_with_price');
+    expect(within(usdReactionCol).getByText('Correct')).toBeInTheDocument();
 
     await user.click(
       screen.getByRole('button', { name: /Review Personal Evaluation/i }),
@@ -239,10 +243,21 @@ describe('StageEEvaluationPanel (Stage E3 Option 1 Regression Suite)', () => {
     expect(onPersistEvaluation).toHaveBeenLastCalledWith(
       expect.objectContaining({
         snapshotId: 'usd-nfp__2026-09__DXY',
-        usdQuoteConvention: 'usd_weakens_with_price',
+        usdNeutralDeadbandPct: 0.05,
         confirmWrite: true,
       }),
     );
+    expect(onPersistEvaluation.mock.calls[1][0]).not.toHaveProperty(
+      'usdQuoteConvention',
+    );
+
+    // Switch to unknown pair USDBRL => canonical registry rejects directional scoring (Inconclusive).
+    await user.selectOptions(
+      screen.getByLabelText(/Market Snapshot Reference/i),
+      'shared:usd-nfp__2026-09__USDBRL',
+    );
+    expect(conventionSelect.value).toBe('unknown');
+    expect(within(usdReactionCol).getByText('Inconclusive')).toBeInTheDocument();
   });
 
   it('2. displays immutable warnings in preview and confirmation before persisting pending or snapshot-less evaluations', async () => {

@@ -3392,7 +3392,8 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
           }),
         ),
       );
-      await assertSucceeds(
+      // EURUSD rising 1.08 -> 1.0908 (+1.0%) means USD weakened (bearish); bullish forecasts score 'incorrect'.
+      await assertFails(
         setDoc(
           doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__4h`),
           baseEval({
@@ -3401,6 +3402,19 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
             snapshotId: full4hPersonalSnapId,
             evaluationHorizon: '4h',
             usdReactionOutcome: 'correct',
+            usdHorizonChangePct: 1.0,
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${lockedForecastId}__rev0__4h`),
+          baseEval({
+            id: `${lockedForecastId}__rev0__4h`,
+            snapshotSource: 'personal',
+            snapshotId: full4hPersonalSnapId,
+            evaluationHorizon: '4h',
+            usdReactionOutcome: 'incorrect',
             usdHorizonChangePct: 1.0,
           }),
         ),
@@ -3417,7 +3431,7 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
             evaluationHorizon: '4h',
             economicOutcome: 'incorrect',
             economicErrorAmount: 25,
-            usdReactionOutcome: 'correct',
+            usdReactionOutcome: 'incorrect',
             usdHorizonChangePct: 1.0,
           }),
         ),
@@ -4088,6 +4102,331 @@ describe('OPHICIALFX Stage 2 Firestore Security Rules', () => {
             usdHorizonChangePct: 0.5,
           }),
         ),
+      );
+    });
+
+    it('enforces F-01 canonical USD reaction scoring: 14-pair registry, inverse pairs, inclusive 0.05% deadband from raw prices, rounding bypass rejection, and unknown pairs', async () => {
+      const userADb = verifiedAuth(USER_A_UID, 'usera@example.com').firestore();
+      const adminDb = verifiedAuth(ADMIN_UID, 'admin@example.com').firestore();
+      const fixedPast = Timestamp.fromDate(new Date('2026-11-05T12:00:00Z'));
+      const releaseUtc = Timestamp.fromDate(new Date('2026-11-06T13:30:00Z'));
+
+      const bullForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-bull`;
+      const bearForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-bear`;
+      const neutForecastId = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-neut`;
+
+      // Direct pairs: USDJPY (down), DXY (deadband scenarios via separate shared snapshots)
+      const usdjpyDownSnapId = `${RELEASE_ID}__USDJPY_F01_DOWN`;
+      const deadbandPosExactSnapId = `${RELEASE_ID}__USDCAD_F01_POS_005`;
+      const deadbandNegExactSnapId = `${RELEASE_ID}__USDCAD_F01_NEG_005`;
+      const deadbandInsideSnapId = `${RELEASE_ID}__USDCAD_F01_POS_004`;
+      const deadbandOutsidePosSnapId = `${RELEASE_ID}__USDCAD_F01_POS_0051`;
+      const deadbandOutsideNegSnapId = `${RELEASE_ID}__USDCAD_F01_NEG_0051`;
+      const deadbandRoundBypassSnapId = `${RELEASE_ID}__USDCAD_F01_ROUND`;
+
+      // All 4 inverse pairs + normalized lowercase/punctuated pair + unknown pair
+      const eurusdDropSnapId = `${RELEASE_ID}__EURUSD_F01_DROP`;
+      const gbpusdRiseSnapId = `${RELEASE_ID}__GBPUSD_F01_RISE`;
+      const audusdDropSnapId = `${RELEASE_ID}__AUDUSD_F01_DROP`;
+      const nzdusdRiseSnapId = `${RELEASE_ID}__NZDUSD_F01_RISE`;
+      const eurusdLowerSnapId = `${RELEASE_ID}__eurusd_f01_norm`;
+      const unknownPairSnapId = `${RELEASE_ID}__USDBRL_F01`;
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+
+        const seedForecast = (id: string, dir: 'bullish' | 'bearish' | 'neutral') =>
+          setDoc(doc(db, 'pre_release_forecasts', id), {
+            id,
+            ownerUid: USER_A_UID,
+            indicatorId: INDICATOR_ID,
+            releaseId: RELEASE_ID,
+            referencePeriod: '2026-11',
+            forecastValue: 205,
+            forecastRangeLow: 185,
+            forecastRangeHigh: 225,
+            economicBias: 'inline',
+            usdDirectionPrediction: dir,
+            usdPairScope: 'DXY',
+            confidenceNote: `F-01 ${dir} forecast.`,
+            lockState: 'locked',
+            createdAt: fixedPast,
+            updatedAt: fixedPast,
+            lockedAt: fixedPast,
+          });
+
+        const seedSharedSnap = (
+          id: string,
+          pairSymbol: string,
+          priceAtRelease: number,
+          priceAt15m: number,
+          priceAt30m: number | null = null,
+        ) =>
+          setDoc(doc(db, 'shared_market_snapshots', id), {
+            id,
+            ownerUid: null,
+            releaseId: RELEASE_ID,
+            indicatorId: INDICATOR_ID,
+            pairSymbol,
+            verificationStatus: 'admin_verified',
+            sourceName: 'F-01 Canonical Test Feed',
+            sourceUrl: 'https://example.org/f01-snap',
+            releaseTimestampUtc: releaseUtc,
+            collectedUtc: releaseUtc,
+            priceAtRelease,
+            priceAt15m,
+            priceAt30m,
+            priceAt1h: null,
+            priceAt4h: null,
+            createdAt: releaseUtc,
+            updatedAt: releaseUtc,
+          });
+
+        await Promise.all([
+          seedForecast(bullForecastId, 'bullish'),
+          seedForecast(bearForecastId, 'bearish'),
+          seedForecast(neutForecastId, 'neutral'),
+          seedSharedSnap(usdjpyDownSnapId, 'USDJPY', 150.0, 149.25), // -0.50% (USD bearish)
+          seedSharedSnap(deadbandPosExactSnapId, 'USDCAD', 100.0, 100.05), // +0.05% (neutral boundary)
+          seedSharedSnap(deadbandNegExactSnapId, 'USDCAD', 100.0, 99.95), // -0.05% (neutral boundary)
+          seedSharedSnap(deadbandInsideSnapId, 'USDCAD', 100.0, 100.04), // +0.04% (neutral)
+          seedSharedSnap(deadbandOutsidePosSnapId, 'USDCAD', 100.0, 100.051), // +0.051% (bullish)
+          seedSharedSnap(deadbandOutsideNegSnapId, 'USDCAD', 100.0, 99.949), // -0.051% (bearish)
+          seedSharedSnap(deadbandRoundBypassSnapId, 'USDCAD', 100.0, 100.0504), // +0.0504% (bullish, rounds to 0.05)
+          seedSharedSnap(eurusdDropSnapId, 'EURUSD', 1.08, 1.0746), // -0.50% raw => USD bullish
+          seedSharedSnap(gbpusdRiseSnapId, 'GBPUSD', 1.28, 1.2864), // +0.50% raw => USD bearish
+          seedSharedSnap(audusdDropSnapId, 'AUDUSD', 0.65, 0.6474), // -0.40% raw => USD bullish
+          seedSharedSnap(nzdusdRiseSnapId, 'NZDUSD', 0.60, 0.6024), // +0.40% raw => USD bearish
+          seedSharedSnap(eurusdLowerSnapId, 'eur/usd', 1.08, 1.0746), // normalized inverse => USD bullish
+          seedSharedSnap(unknownPairSnapId, 'USDBRL', 5.0, 5.2), // unknown pair => inconclusive only
+        ]);
+      });
+
+      const buildPersonal = (
+        id: string,
+        forecastId: string,
+        snapshotId: string,
+        usdReactionOutcome: 'correct' | 'incorrect' | 'inconclusive',
+        usdHorizonChangePct: number | null,
+        evaluationHorizon: '15m' | '30m' | '1h' | '4h' = '15m',
+      ) => ({
+        id,
+        ownerUid: USER_A_UID,
+        forecastId,
+        releaseId: RELEASE_ID,
+        snapshotSource: 'shared',
+        snapshotId,
+        indicatorId: INDICATOR_ID,
+        evaluationHorizon,
+        economicOutcome: 'correct',
+        usdReactionOutcome,
+        economicErrorAmount: 10,
+        usdHorizonChangePct,
+        verificationTier: 'personal_unverified',
+        evaluationSource: 'client_browser',
+        evaluatedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const buildAdmin = (
+        id: string,
+        forecastId: string,
+        snapshotId: string,
+        usdReactionOutcome: 'correct' | 'incorrect' | 'inconclusive',
+        usdHorizonChangePct: number | null,
+        evaluationHorizon: '15m' | '30m' | '1h' | '4h' = '15m',
+      ) => ({
+        ...buildPersonal(id, forecastId, snapshotId, usdReactionOutcome, usdHorizonChangePct, evaluationHorizon),
+        verificationTier: 'admin_verified',
+        evaluationSource: 'admin_audit',
+      });
+
+      // 1. Direct pair: DXY up (+0.355%) => bullish correct, incorrect rejected; bearish correct rejected
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${bullForecastId}__rev0__15m`),
+          buildPersonal(`${bullForecastId}__rev0__15m`, bullForecastId, SHARED_SNAPSHOT_ID, 'incorrect', 0.355),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${bearForecastId}__rev0__15m`),
+          buildPersonal(`${bearForecastId}__rev0__15m`, bearForecastId, SHARED_SNAPSHOT_ID, 'correct', 0.355),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${neutForecastId}__rev0__15m`),
+          buildPersonal(`${neutForecastId}__rev0__15m`, neutForecastId, SHARED_SNAPSHOT_ID, 'correct', 0.355),
+        ),
+      );
+      // Direct pair USDJPY down (-0.50%) => bearish correct succeeds; bullish correct fails
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${bullForecastId}__rev0__15m`),
+          buildPersonal(`${bullForecastId}__rev0__15m`, bullForecastId, usdjpyDownSnapId, 'correct', -0.5),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${bearForecastId}__rev0__15m`),
+          buildPersonal(`${bearForecastId}__rev0__15m`, bearForecastId, usdjpyDownSnapId, 'correct', -0.5),
+        ),
+      );
+
+      // 2. Inverse pairs: raw percentage preserved, direction inverted
+      // EURUSD drop (-0.50% raw) => USD bullish
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${bullForecastId}__rev0__15m`),
+          buildPersonal(`${bullForecastId}__rev0__15m`, bullForecastId, eurusdDropSnapId, 'correct', 0.5), // inverted raw pct rejected
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${bullForecastId}__rev0__15m`),
+          buildPersonal(`${bullForecastId}__rev0__15m`, bullForecastId, eurusdDropSnapId, 'incorrect', -0.5),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${bullForecastId}__rev0__15m`),
+          buildPersonal(`${bullForecastId}__rev0__15m`, bullForecastId, eurusdDropSnapId, 'correct', -0.5),
+        ),
+      );
+      // GBPUSD rise (+0.50% raw) => USD bearish
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${neutForecastId}__rev0__15m`),
+          buildPersonal(`${neutForecastId}__rev0__15m`, neutForecastId, gbpusdRiseSnapId, 'correct', 0.5),
+        ),
+      );
+      // Normalized lowercase/punctuated inverse pair ('eur/usd') cannot claim inconclusive or wrong direction
+      await assertFails(
+        setDoc(
+          doc(userADb, 'personal_evaluations', `${neutForecastId}__rev0__15m`),
+          buildPersonal(`${neutForecastId}__rev0__15m`, neutForecastId, eurusdLowerSnapId, 'inconclusive', null),
+        ),
+      );
+
+      // Fresh forecasts for clean collision-free success checks on remaining inverse & deadband cases
+      const fAudBull = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-aud-bull`;
+      const fNzdBear = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-nzd-bear`;
+      const fGbpBear = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-gbp-bear`;
+      const fEurNormBull = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-eurnorm`;
+      const fDbPosExactNeut = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-db-pe`;
+      const fDbNegExactNeut = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-db-ne`;
+      const fDbInsideNeut = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-db-in`;
+      const fDbOutPosBull = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-db-op`;
+      const fDbOutNegBear = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-db-on`;
+      const fDbRoundBull = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-db-rd`;
+      const fUnknown = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-unk`;
+      const fAdminInv = `${USER_A_UID}__${INDICATOR_ID}__2026-11-f01-adm-inv`;
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        const seedF = (id: string, dir: 'bullish' | 'bearish' | 'neutral') =>
+          setDoc(doc(db, 'pre_release_forecasts', id), {
+            id,
+            ownerUid: USER_A_UID,
+            indicatorId: INDICATOR_ID,
+            releaseId: RELEASE_ID,
+            referencePeriod: '2026-11',
+            forecastValue: 205,
+            forecastRangeLow: 185,
+            forecastRangeHigh: 225,
+            economicBias: 'inline',
+            usdDirectionPrediction: dir,
+            usdPairScope: 'DXY',
+            confidenceNote: `F-01 ${id}`,
+            lockState: 'locked',
+            createdAt: fixedPast,
+            updatedAt: fixedPast,
+            lockedAt: fixedPast,
+          });
+        await Promise.all([
+          seedF(fAudBull, 'bullish'),
+          seedF(fNzdBear, 'bearish'),
+          seedF(fGbpBear, 'bearish'),
+          seedF(fEurNormBull, 'bullish'),
+          seedF(fDbPosExactNeut, 'neutral'),
+          seedF(fDbNegExactNeut, 'neutral'),
+          seedF(fDbInsideNeut, 'neutral'),
+          seedF(fDbOutPosBull, 'bullish'),
+          seedF(fDbOutNegBear, 'bearish'),
+          seedF(fDbRoundBull, 'bullish'),
+          seedF(fUnknown, 'bullish'),
+          seedF(fAdminInv, 'bullish'),
+        ]);
+      });
+
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fAudBull}__rev0__15m`), buildPersonal(`${fAudBull}__rev0__15m`, fAudBull, audusdDropSnapId, 'correct', -0.4)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fNzdBear}__rev0__15m`), buildPersonal(`${fNzdBear}__rev0__15m`, fNzdBear, nzdusdRiseSnapId, 'correct', 0.4)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fGbpBear}__rev0__15m`), buildPersonal(`${fGbpBear}__rev0__15m`, fGbpBear, gbpusdRiseSnapId, 'correct', 0.5)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fEurNormBull}__rev0__15m`), buildPersonal(`${fEurNormBull}__rev0__15m`, fEurNormBull, eurusdLowerSnapId, 'correct', -0.5)),
+      );
+
+      // 3. Inclusive 0.05% neutral deadband boundaries (raw snapshot price math)
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fDbPosExactNeut}__rev0__15m`), buildPersonal(`${fDbPosExactNeut}__rev0__15m`, fDbPosExactNeut, deadbandPosExactSnapId, 'incorrect', 0.05)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fDbPosExactNeut}__rev0__15m`), buildPersonal(`${fDbPosExactNeut}__rev0__15m`, fDbPosExactNeut, deadbandPosExactSnapId, 'correct', 0.05)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fDbNegExactNeut}__rev0__15m`), buildPersonal(`${fDbNegExactNeut}__rev0__15m`, fDbNegExactNeut, deadbandNegExactSnapId, 'correct', -0.05)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fDbInsideNeut}__rev0__15m`), buildPersonal(`${fDbInsideNeut}__rev0__15m`, fDbInsideNeut, deadbandInsideSnapId, 'correct', 0.04)),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fDbOutPosBull}__rev0__15m`), buildPersonal(`${fDbOutPosBull}__rev0__15m`, fDbOutPosBull, deadbandOutsidePosSnapId, 'incorrect', 0.051)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fDbOutPosBull}__rev0__15m`), buildPersonal(`${fDbOutPosBull}__rev0__15m`, fDbOutPosBull, deadbandOutsidePosSnapId, 'correct', 0.051)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fDbOutNegBear}__rev0__15m`), buildPersonal(`${fDbOutNegBear}__rev0__15m`, fDbOutNegBear, deadbandOutsideNegSnapId, 'correct', -0.051)),
+      );
+      // Rounding-bypass: raw move is +0.0504% (> 0.05% => bullish), even when submitted pct is rounded to 0.05
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fDbRoundBull}__rev0__15m`), buildPersonal(`${fDbRoundBull}__rev0__15m`, fDbRoundBull, deadbandRoundBypassSnapId, 'incorrect', 0.05)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fDbRoundBull}__rev0__15m`), buildPersonal(`${fDbRoundBull}__rev0__15m`, fDbRoundBull, deadbandRoundBypassSnapId, 'correct', 0.05)),
+      );
+
+      // 4. Unknown pair (USDBRL) cannot receive fabricated directional scores
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fUnknown}__rev0__15m`), buildPersonal(`${fUnknown}__rev0__15m`, fUnknown, unknownPairSnapId, 'correct', 4.0)),
+      );
+      await assertFails(
+        setDoc(doc(userADb, 'personal_evaluations', `${fUnknown}__rev0__15m`), buildPersonal(`${fUnknown}__rev0__15m`, fUnknown, unknownPairSnapId, 'incorrect', 4.0)),
+      );
+      await assertSucceeds(
+        setDoc(doc(userADb, 'personal_evaluations', `${fUnknown}__rev0__15m`), buildPersonal(`${fUnknown}__rev0__15m`, fUnknown, unknownPairSnapId, 'inconclusive', null)),
+      );
+      await assertFails(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fUnknown}__rev0__15m`), buildAdmin(`${fUnknown}__rev0__15m`, fUnknown, unknownPairSnapId, 'correct', 4.0)),
+      );
+      await assertSucceeds(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fUnknown}__rev0__15m`), buildAdmin(`${fUnknown}__rev0__15m`, fUnknown, unknownPairSnapId, 'inconclusive', null)),
+      );
+
+      // 5. Admin /verified_outcomes parity: rejects wrong direction & accepts canonical inverse scoring
+      await assertFails(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fAdminInv}__rev0__15m`), buildAdmin(`${fAdminInv}__rev0__15m`, fAdminInv, SHARED_SNAPSHOT_ID, 'incorrect', 0.355)),
+      );
+      await assertSucceeds(
+        setDoc(doc(adminDb, 'verified_outcomes', `${fAdminInv}__rev0__15m`), buildAdmin(`${fAdminInv}__rev0__15m`, fAdminInv, eurusdDropSnapId, 'correct', -0.5)),
       );
     });
 

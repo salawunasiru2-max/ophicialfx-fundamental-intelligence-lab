@@ -28,7 +28,6 @@ import {
   resolveUsdPairQuoteConvention,
   USD_NEUTRAL_DEADBAND_RATIONALE,
   USD_REACTION_HORIZONS,
-  type UsdPairQuoteConvention,
 } from '../../services/forecastScoringEngine';
 import { formatUtcMsToEasternReleaseTime } from '../../services/releaseTimezoneService';
 import type {
@@ -283,12 +282,6 @@ export function StageEEvaluationPanel({
   const [pointToleranceInput, setPointToleranceInput] = useState<string>(
     String(DEFAULT_POINT_FORECAST_TOLERANCE),
   );
-  const [neutralDeadbandInput, setNeutralDeadbandInput] = useState<string>(
-    String(DEFAULT_USD_NEUTRAL_DEADBAND_PCT),
-  );
-  const [quoteConventionOverride, setQuoteConventionOverride] = useState<
-    'auto' | UsdPairQuoteConvention
-  >('auto');
   const [previewAsOfUtcMs, setPreviewAsOfUtcMs] = useState<number>(() =>
     Date.now(),
   );
@@ -307,8 +300,6 @@ export function StageEEvaluationPanel({
     setSelectedHorizon('15m');
     setSelectedSnapshotKey('none');
     setPointToleranceInput(String(DEFAULT_POINT_FORECAST_TOLERANCE));
-    setNeutralDeadbandInput(String(DEFAULT_USD_NEUTRAL_DEADBAND_PCT));
-    setQuoteConventionOverride('auto');
     setPreviewAsOfUtcMs(Date.now());
     setConfirmPersistLocked(false);
     setTimestampAckKey(null);
@@ -587,21 +578,6 @@ export function StageEEvaluationPanel({
       };
     }
 
-    const deadbandTrim = neutralDeadbandInput.trim();
-    if (!STRICT_NON_NEGATIVE_NUMBER.test(deadbandTrim)) {
-      return {
-        ok: false as const,
-        message: 'USD neutral deadband (%) must be a finite number >= 0.',
-      };
-    }
-    const neutralDeadbandPct = normalizeNumericZero(Number(deadbandTrim));
-    if (!Number.isFinite(neutralDeadbandPct) || neutralDeadbandPct < 0) {
-      return {
-        ok: false as const,
-        message: 'USD neutral deadband (%) must be a finite number >= 0.',
-      };
-    }
-
     const releaseInput = toEvaluationReleaseInput(selectedRelease);
     if (!releaseInput) {
       return {
@@ -624,10 +600,6 @@ export function StageEEvaluationPanel({
     const resolvedAutoConvention = snapshotInput
       ? resolveUsdPairQuoteConvention(snapshotInput.pairSymbol)
       : null;
-    const effectiveConvention =
-      quoteConventionOverride !== 'auto'
-        ? quoteConventionOverride
-        : resolvedAutoConvention ?? undefined;
 
     const built = buildEvaluationRecordCreatePayload({
       mode: isAdminMode ? 'admin_verified' : 'personal',
@@ -642,8 +614,7 @@ export function StageEEvaluationPanel({
       evaluationAsOfUtcMs: previewAsOfUtcMs,
       economicMode: 'auto',
       economicPointTolerance: pointTolerance,
-      usdNeutralDeadbandPct: neutralDeadbandPct,
-      usdQuoteConvention: effectiveConvention,
+      usdNeutralDeadbandPct: DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
     });
 
     if (!built.ok) {
@@ -657,8 +628,6 @@ export function StageEEvaluationPanel({
     return {
       ok: true as const,
       pointTolerance,
-      neutralDeadbandPct,
-      effectiveConvention,
       resolvedAutoConvention,
       alreadyPersisted: alreadyPersisted ?? null,
       releaseInput,
@@ -672,8 +641,6 @@ export function StageEEvaluationPanel({
     selectedSnapshotEntry,
     selectedHorizon,
     pointToleranceInput,
-    neutralDeadbandInput,
-    quoteConventionOverride,
     previewAsOfUtcMs,
     isAdminMode,
     currentUid,
@@ -738,8 +705,7 @@ export function StageEEvaluationPanel({
       evaluationAsOfUtcMs: commitAsOfUtcMs,
       economicMode: 'auto',
       economicPointTolerance: previewBuildResult.pointTolerance,
-      usdNeutralDeadbandPct: previewBuildResult.neutralDeadbandPct,
-      usdQuoteConvention: previewBuildResult.effectiveConvention,
+      usdNeutralDeadbandPct: DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
     });
 
     if (!commitCheck.ok) {
@@ -775,8 +741,7 @@ export function StageEEvaluationPanel({
       evaluationAsOfUtcMs: commitAsOfUtcMs,
       economicMode: 'auto' as const,
       economicPointTolerance: previewBuildResult.pointTolerance,
-      usdNeutralDeadbandPct: previewBuildResult.neutralDeadbandPct,
-      usdQuoteConvention: previewBuildResult.effectiveConvention,
+      usdNeutralDeadbandPct: DEFAULT_USD_NEUTRAL_DEADBAND_PCT,
       confirmWrite: true as const,
     };
 
@@ -1059,19 +1024,16 @@ export function StageEEvaluationPanel({
                     htmlFor={`eval-deadband-${mode}`}
                     className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300"
                   >
-                    USD Deadband % (&ge; 0)
+                    USD Deadband % (Canonical)
                   </label>
                   <input
                     id={`eval-deadband-${mode}`}
                     type="text"
                     inputMode="decimal"
-                    value={neutralDeadbandInput}
-                    disabled={isSubmitting}
-                    onChange={(e) => {
-                      setNeutralDeadbandInput(e.target.value);
-                      setConfirmPersistLocked(false);
-                    }}
-                    className="min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono text-xs text-neutral-950 tabular-nums focus-visible:outline-2 focus-visible:outline-amber-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                    value={String(DEFAULT_USD_NEUTRAL_DEADBAND_PCT)}
+                    readOnly
+                    disabled
+                    className="min-h-[44px] w-full cursor-not-allowed rounded-lg border border-neutral-200 bg-neutral-100 px-3 py-2 font-mono text-xs text-neutral-600 tabular-nums dark:border-neutral-800 dark:bg-neutral-900/60 dark:text-neutral-400"
                   />
                 </div>
 
@@ -1080,26 +1042,29 @@ export function StageEEvaluationPanel({
                     htmlFor={`eval-convention-${mode}`}
                     className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300"
                   >
-                    Pair Quote Convention
+                    Pair Quote Convention (Canonical)
                   </label>
                   <select
                     id={`eval-convention-${mode}`}
-                    value={quoteConventionOverride}
-                    disabled={isSubmitting}
-                    onChange={(e) => {
-                      setQuoteConventionOverride(
-                        e.target.value as 'auto' | UsdPairQuoteConvention,
-                      );
-                      setConfirmPersistLocked(false);
-                    }}
-                    className="min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-xs text-neutral-950 focus-visible:outline-2 focus-visible:outline-amber-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-white"
+                    value={
+                      selectedSnapshotEntry
+                        ? (resolveUsdPairQuoteConvention(
+                            selectedSnapshotEntry.doc.pairSymbol,
+                          ) ?? 'unknown')
+                        : 'auto'
+                    }
+                    disabled
+                    className="min-h-[44px] w-full cursor-not-allowed rounded-lg border border-neutral-200 bg-neutral-100 px-2.5 py-2 text-xs text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900/60 dark:text-neutral-400"
                   >
-                    <option value="auto">Auto (Standard Registry)</option>
+                    <option value="auto">Auto (Canonical 14-Pair Registry)</option>
                     <option value="usd_strengthens_with_price">
                       USD Strengthens With Price (DXY, USDJPY)
                     </option>
                     <option value="usd_weakens_with_price">
                       USD Weakens With Price (EURUSD, GBPUSD)
+                    </option>
+                    <option value="unknown">
+                      Unknown Pair — Inconclusive (Registry Only)
                     </option>
                   </select>
                 </div>

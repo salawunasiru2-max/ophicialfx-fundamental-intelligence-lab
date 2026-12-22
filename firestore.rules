@@ -475,37 +475,67 @@ service cloud.firestore {
       );
     }
 
-    function isKnownUsdReactionPair(pairSymbol) {
-      return pairSymbol in [
+    function normalizeUsdPairSymbol(pairSymbol) {
+      return pairSymbol is string
+        ? pairSymbol.upper().replace('[^A-Z0-9]+', '')
+        : '';
+    }
+
+    function isDirectUsdReactionPair(pairSymbol) {
+      return normalizeUsdPairSymbol(pairSymbol) in [
         'DXY', 'USDJPY', 'USDCAD', 'USDCHF', 'USDMXN', 'USDSGD',
-        'USDNOK', 'USDSEK', 'USDTRY', 'USDZAR', 'EURUSD', 'GBPUSD',
-        'AUDUSD', 'NZDUSD'
+        'USDNOK', 'USDSEK', 'USDTRY', 'USDZAR'
       ];
     }
 
-    function hasValidUsdPriceChangeMath(evalData, forecastData, pRel, pHorizon) {
+    function isInverseUsdReactionPair(pairSymbol) {
+      return normalizeUsdPairSymbol(pairSymbol) in [
+        'EURUSD', 'GBPUSD', 'AUDUSD', 'NZDUSD'
+      ];
+    }
+
+    function isKnownUsdReactionPair(pairSymbol) {
+      return isDirectUsdReactionPair(pairSymbol)
+        || isInverseUsdReactionPair(pairSymbol);
+    }
+
+    function observedUsdDirectionFromEffectivePct(effPct) {
+      return (effPct >= -0.05 && effPct <= 0.05)
+        ? 'neutral'
+        : (effPct > 0.05 ? 'bullish' : 'bearish');
+    }
+
+    function hasValidUsdPriceChangeMath(evalData, forecastData, pairSymbol, pRel, pHorizon) {
       let expectedPct = ((pHorizon - pRel) / pRel) * 100.0;
+      let normPair = normalizeUsdPairSymbol(pairSymbol);
+      let isDirect = normPair in [
+        'DXY', 'USDJPY', 'USDCAD', 'USDCHF', 'USDMXN', 'USDSGD',
+        'USDNOK', 'USDSEK', 'USDTRY', 'USDZAR'
+      ];
+      let isInverse = normPair in [
+        'EURUSD', 'GBPUSD', 'AUDUSD', 'NZDUSD'
+      ];
+      let effPct = isDirect ? expectedPct : -expectedPct;
+      let observedDir = observedUsdDirectionFromEffectivePct(effPct);
       let pct = evalData.usdHorizonChangePct;
       let dir = forecastData.usdDirectionPrediction;
       let outcome = evalData.usdReactionOutcome;
-      return pct is number
+      return (isDirect || isInverse)
+        && pct is number
         && pct >= expectedPct - 0.001
         && pct <= expectedPct + 0.001
         && (
-          pHorizon != pRel
-          || (
-            (dir == 'neutral' && outcome == 'correct')
-            || (dir != 'neutral' && outcome == 'incorrect')
-          )
+          (outcome == 'correct' && observedDir == dir)
+          || (outcome == 'incorrect' && observedDir != dir)
         );
     }
 
-    function hasValidUsdPriceChangeScore(evalData, forecastData, pRel, pHorizon) {
+    function hasValidUsdPriceChangeScore(evalData, forecastData, pairSymbol, pRel, pHorizon) {
       return pRel is number
         && pRel > 0
         && pHorizon is number
         && pHorizon > 0
-        && hasValidUsdPriceChangeMath(evalData, forecastData, pRel, pHorizon);
+        && hasValidUsdPriceChangeMath(evalData, forecastData, pairSymbol, pRel, pHorizon);
     }
 
     function hasValidSnapshotInconclusivePrices(evalData, snapData, pRel, pHorizon) {
@@ -528,7 +558,7 @@ service cloud.firestore {
         && (
           (
             outcome in ['correct', 'incorrect']
-            && hasValidUsdPriceChangeScore(evalData, forecastData, pRel, pHorizon)
+            && hasValidUsdPriceChangeScore(evalData, forecastData, snapData.pairSymbol, pRel, pHorizon)
           ) || (
             outcome == 'inconclusive'
             && evalData.usdHorizonChangePct == null
