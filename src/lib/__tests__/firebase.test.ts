@@ -65,14 +65,19 @@ describe('firebase client initialization and admin marker resilience', () => {
     vi.restoreAllMocks();
   });
 
-  it('initializes Firestore with experimentalForceLongPolling enabled', async () => {
+  it('initializes Firestore with auto-detected long polling and a bounded timeout', async () => {
     const mod = await loadFirebaseModule();
 
     expect(mod.firebaseConfigStatus.isConfigured).toBe(true);
     expect(mocks.initializeFirestore).toHaveBeenCalledTimes(1);
     expect(mocks.initializeFirestore).toHaveBeenCalledWith(
       { name: '[DEFAULT]' },
-      { experimentalForceLongPolling: true },
+      {
+        experimentalAutoDetectLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 15,
+        },
+      },
       '(default)',
     );
     expect(mod.db).toEqual({ kind: 'firestore-long-polling' });

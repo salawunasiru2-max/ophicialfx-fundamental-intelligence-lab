@@ -115,7 +115,10 @@ function createFirestoreClient(app: FirebaseApp, databaseId: string): Firestore 
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 15,
+        },
       },
       databaseId,
     );

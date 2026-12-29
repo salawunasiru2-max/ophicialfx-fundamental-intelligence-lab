@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
+import { LazyLoadErrorBoundary } from './components/common/LazyLoadErrorBoundary';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { AdminReleaseManagementView } from './components/views/AdminReleaseManagementView';
@@ -9,6 +10,10 @@ import { OverviewView } from './components/views/OverviewView';
 import { AuthProvider } from './contexts/AuthContext';
 import { useTheme } from './hooks/useTheme';
 import type { WorkspaceSectionId } from './types/macro';
+
+const HistoricalBacktestView = lazy(
+  () => import('./components/views/HistoricalBacktestView'),
+);
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<WorkspaceSectionId>('overview');
@@ -40,6 +45,22 @@ export default function App() {
             {activeSection === 'indicators' && <IndicatorRegistryView />}
             {activeSection === 'forecast-scaffold' && (
               <ForecastWorkspaceView onNavigate={setActiveSection} />
+            )}
+            {activeSection === 'historical-backtest' && (
+              <LazyLoadErrorBoundary fallbackTitle="Failed to load Historical Backtest Workbench">
+                <Suspense
+                  fallback={
+                    <div
+                      role="status"
+                      className="rounded-lg border border-slate-200 bg-white px-6 py-8 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                    >
+                      Loading Historical Backtest Workbench...
+                    </div>
+                  }
+                >
+                  <HistoricalBacktestView />
+                </Suspense>
+              </LazyLoadErrorBoundary>
             )}
             {activeSection === 'architecture' && <ArchitectureView />}
             {activeSection === 'admin-releases' && (

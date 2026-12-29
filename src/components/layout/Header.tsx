@@ -7,6 +7,7 @@ const SECTION_TITLES: Record<WorkspaceSectionId, string> = {
   overview: 'Lab Overview',
   indicators: 'USD Indicator Registry',
   'forecast-scaffold': 'Forecast Workspace',
+  'historical-backtest': 'Historical Backtest Workbench',
   architecture: 'Architecture & Quotas',
   'admin-releases': 'Admin Release Management',
 };

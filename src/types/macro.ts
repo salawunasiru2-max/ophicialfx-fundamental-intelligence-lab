@@ -23,6 +23,7 @@ export type WorkspaceSectionId =
   | 'overview'
   | 'indicators'
   | 'forecast-scaffold'
+  | 'historical-backtest'
   | 'architecture'
   | 'admin-releases';
 

@@ -1,0 +1,62 @@
+{
+  "templateOnly": true,
+  "containsRealObservations": false,
+  "schemaVersion": "1.0",
+  "datasetId": "<replace-with-valid-dataset-id>",
+  "createdAtUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+  "evaluationAsOfUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+  "bundleFormat": "<json | csv_bundle>",
+  "rawSourceFiles": [
+    {
+      "relativePath": "raw/<alfred|fx/dukascopy|fx/histdata|schedules>/<filename>",
+      "sourceProvider": "<ALFRED | Dukascopy | HistData | BLS | BEA | Census | DOL | FederalReserve | ManualLocal>",
+      "archiveDownloadedAtUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+      "rawTimezone": "<UTC | EST_FIXED_NO_DST | America/New_York | DATE_ONLY>",
+      "dstApplied": false,
+      "sha256": "<64-hex-lowercase-sha256>",
+      "licensingNote": "<local-only / attribution / redistribution restriction>"
+    }
+  ],
+  "anchorPriceSidecar": [
+    {
+      "snapshotId": "<snapshotId>",
+      "releaseId": "<indicatorId>__<referencePeriod>",
+      "pairSymbol": "<canonical-14-symbol>",
+      "anchorTimestampUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+      "anchorSource": "<source_published | scheduled_fallback>",
+      "preReleaseBarStartUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+      "preReleaseBarEndUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+      "preReleaseReferencePrice_P_pre": null,
+      "mappedToSchemaField": "priceAtRelease",
+      "releaseTimeQuoteUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+      "releaseTimePrice_P_rel": null,
+      "stalenessToleranceMinutes": 5,
+      "archiveDownloadedAtUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+      "inBundleCollectedAtUtcOmittedForReplay": false
+    }
+  ],
+  "publicationTimestampVerification": [
+    {
+      "releaseId": "<indicatorId>__<referencePeriod>",
+      "revisionNumber": 0,
+      "sourcePublishedUtcVerified": false,
+      "verificationSourceUrl": "<https://... or null>",
+      "scheduledFallbackUsed": false,
+      "notes": "<explicit reason if scheduled_fallback was opted in>"
+    }
+  ],
+  "excludedItems": [
+    {
+      "itemType": "<indicator | instrument | release | snapshot>",
+      "identifier": "<id-or-symbol>",
+      "reason": "<e.g., ISM June 2016 FRED removal / ADP NPPTTL pre-2022 break / XAUUSD unsupported / missing bar>"
+    }
+  ],
+  "localOnlyAttestation": {
+    "rawFxFilesExcludedFromGit": true,
+    "proprietaryResearchNotesExcludedFromGit": true,
+    "noFabricatedConsensusValues": true,
+    "noInterpolatedMarketPrices": true,
+    "noFabricatedPublicationTimestamps": true
+  }
+}

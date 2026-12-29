@@ -3,6 +3,7 @@ import {
   CalendarClock,
   Compass,
   Database,
+  History,
   Layers,
   X,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ const PUBLIC_NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Lab Overview', icon: Compass },
   { id: 'indicators', label: 'USD Indicator Registry', icon: Database },
   { id: 'forecast-scaffold', label: 'Forecast Workspace', icon: Activity },
+  { id: 'historical-backtest', label: 'Historical Backtest', icon: History },
   { id: 'architecture', label: 'Architecture & Quotas', icon: Layers },
 ];
 

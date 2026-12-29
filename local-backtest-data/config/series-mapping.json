@@ -1,0 +1,329 @@
+{
+  "schemaVersion": "1.0",
+  "purpose": "Approved local historical data collection & normalization series mapping (Stage 4 Step 3 scaffold). Matches src/data/usdIndicatorRegistry.ts and src/config/officialSeriesMap.ts verbatim.",
+  "containsRealObservations": false,
+  "canonicalReleaseIdPattern": "<indicatorId>__<referencePeriod>",
+  "batches": {
+    "batch_1": {
+      "label": "Core Labor, Inflation, Weekly Claims & Primary FX Pairs",
+      "indicators": [
+        {
+          "indicatorId": "usd-nfp",
+          "code": "NFP",
+          "primaryAgency": "Bureau of Labor Statistics (BLS)",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "Thousands of Jobs (MoM)",
+          "fredSeriesId": "PAYEMS",
+          "fredCompanionSeriesId": null,
+          "blsSeriesId": "CES0000000001",
+          "alfredVintageSupported": true,
+          "observationTransform": "period_over_period_change",
+          "ingestionMode": "off_browser_alfred_csv",
+          "notes": "PAYEMS reports total nonfarm payroll level (thousands); monthly NFP change equals current minus prior observation strictly within the same vintage."
+        },
+        {
+          "indicatorId": "usd-cpi-headline",
+          "code": "CPI-HEADLINE",
+          "primaryAgency": "Bureau of Labor Statistics (BLS)",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "Derived MoM % Change (SA)",
+          "fredSeriesId": "CPIAUCSL",
+          "fredCompanionSeriesId": null,
+          "blsSeriesId": "CUSR0000SA0",
+          "alfredVintageSupported": true,
+          "observationTransform": "percent_change_from_index_or_level",
+          "ingestionMode": "off_browser_alfred_csv",
+          "notes": "CPIAUCSL reports CPI-U All Items index level; compute MoM % change from consecutive observations within the same vintage."
+        },
+        {
+          "indicatorId": "usd-cpi-core",
+          "code": "CPI-CORE",
+          "primaryAgency": "Bureau of Labor Statistics (BLS)",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "Derived MoM % Change (SA)",
+          "fredSeriesId": "CPILFESL",
+          "fredCompanionSeriesId": null,
+          "blsSeriesId": "CUSR0000SA0L1E",
+          "alfredVintageSupported": true,
+          "observationTransform": "percent_change_from_index_or_level",
+          "ingestionMode": "off_browser_alfred_csv",
+          "notes": "CPILFESL reports Core CPI-U index level (ex food & energy); compute MoM % change within the same vintage."
+        },
+        {
+          "indicatorId": "usd-iclaims",
+          "code": "ICSA",
+          "primaryAgency": "Department of Labor (DOL)",
+          "cadence": "Weekly",
+          "referencePeriodFormat": "YYYY-MM-DD",
+          "unitLabel": "Persons (Claims Count, SA)",
+          "fredSeriesId": "ICSA",
+          "fredCompanionSeriesId": null,
+          "blsSeriesId": null,
+          "alfredVintageSupported": true,
+          "observationTransform": "direct_reported",
+          "ingestionMode": "off_browser_alfred_csv",
+          "notes": "Raw person counts (seasonally adjusted); store directly without thousands scaling."
+        }
+      ],
+      "marketInstruments": [
+        {
+          "symbol": "EURUSD",
+          "instrumentKind": "fx_pair_inverse",
+          "quoteConvention": "usd_weakens_with_price",
+          "approvedLocalSources": [
+            {
+              "source": "dukascopy",
+              "rawTimezone": "UTC",
+              "dstApplied": false,
+              "utcOffsetHours": 0
+            },
+            {
+              "source": "histdata",
+              "rawTimezone": "EST_FIXED",
+              "dstApplied": false,
+              "utcOffsetHours": -5
+            }
+          ],
+          "localOnlyMustNotCommit": true
+        },
+        {
+          "symbol": "USDJPY",
+          "instrumentKind": "fx_pair_direct",
+          "quoteConvention": "usd_strengthens_with_price",
+          "approvedLocalSources": [
+            {
+              "source": "dukascopy",
+              "rawTimezone": "UTC",
+              "dstApplied": false,
+              "utcOffsetHours": 0
+            },
+            {
+              "source": "histdata",
+              "rawTimezone": "EST_FIXED",
+              "dstApplied": false,
+              "utcOffsetHours": -5
+            }
+          ],
+          "localOnlyMustNotCommit": true
+        }
+      ]
+    },
+    "batch_2": {
+      "label": "Producer Prices, Retail Sales, PCE, GDP, Continuing Claims & FOMC Target Rate",
+      "indicators": [
+        {
+          "indicatorId": "usd-ppi-headline",
+          "code": "PPI-HEADLINE",
+          "primaryAgency": "Bureau of Labor Statistics (BLS)",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "Derived MoM % Change (SA)",
+          "fredSeriesId": "PPIFIS",
+          "fredCompanionSeriesId": null,
+          "blsSeriesId": "WPSFD4",
+          "alfredVintageSupported": true,
+          "observationTransform": "percent_change_from_index_or_level",
+          "ingestionMode": "off_browser_alfred_csv",
+          "notes": "PPIFIS reports Final Demand PPI index level; compute MoM % change within the same vintage."
+        },
+        {
+          "indicatorId": "usd-ppi-core",
+          "code": "PPI-CORE",
+          "primaryAgency": "Bureau of Labor Statistics (BLS)",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "Derived MoM % Change (SA)",
+          "fredSeriesId": "PPIFES",
+          "fredCompanionSeriesId": null,
+          "blsSeriesId": "WPSFD49104",
+          "alfredVintageSupported": true,
+          "observationTransform": "percent_change_from_index_or_level",
+          "ingestionMode": "off_browser_alfred_csv",
+          "notes": "PPIFES reports Core Final Demand PPI index level (ex food & energy); compute MoM % change within the same vintage."
+        },
+        {
+          "indicatorId": "usd-retail",
+          "code": "RSAFS",
+          "primaryAgency": "U.S. Census Bureau",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "MoM % Change (from Millions USD SA Level)",
+          "fredSeriesId": "RSAFS",
+          "fredCompanionSeriesId": null,
+          "blsSeriesId": null,
+          "alfredVintageSupported": true,
+          "observationTransform": "percent_change_from_index_or_level",
+          "ingestionMode": "manual_or_off_browser_cross_check",
+          "notes": "Official source is Census MARTS (category 44X72, Millions USD SA). Derive MoM % change; FRED RSAFS serves as ALFRED revision cross-check."
+        },
+        {
+          "indicatorId": "usd-pce-headline",
+          "code": "PCE-HEADLINE",
+          "primaryAgency": "Bureau of Economic Analysis (BEA)",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "MoM % Change (Non-Annualized, SA)",
+          "fredSeriesId": "PCEPI",
+          "fredCompanionSeriesId": null,
+          "beaTableName": "T20807",
+          "beaLineNumber": 1,
+          "beaPrimarySeriesCode": "DPCERGM",
+          "beaCompanionTableName": "T20804",
+          "beaCompanionSeriesCode": "DPCERG",
+          "alfredVintageSupported": true,
+          "observationTransform": "direct_reported",
+          "ingestionMode": "off_browser_alfred_or_bea_archive",
+          "notes": "BEA T20807 Line 1 (DPCERGM) reports direct non-annualized MoM % (SA). If deriving from FRED PCEPI index, compute non-annualized MoM % change within vintage."
+        },
+        {
+          "indicatorId": "usd-pce-core",
+          "code": "PCE-CORE",
+          "primaryAgency": "Bureau of Economic Analysis (BEA)",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "MoM % Change (Non-Annualized, SA)",
+          "fredSeriesId": "PCEPILFE",
+          "fredCompanionSeriesId": null,
+          "beaTableName": "T20807",
+          "beaLineNumber": 25,
+          "beaPrimarySeriesCode": "DPCCRGM",
+          "beaCompanionTableName": "T20804",
+          "beaCompanionSeriesCode": "DPCCRG",
+          "alfredVintageSupported": true,
+          "observationTransform": "direct_reported",
+          "ingestionMode": "off_browser_alfred_or_bea_archive",
+          "notes": "BEA T20807 Line 25 (DPCCRGM) reports direct non-annualized MoM % (SA). If deriving from FRED PCEPILFE index, compute non-annualized MoM % change within vintage."
+        },
+        {
+          "indicatorId": "usd-gdp",
+          "code": "GDP-QOQ",
+          "primaryAgency": "Bureau of Economic Analysis (BEA)",
+          "cadence": "Quarterly",
+          "referencePeriodFormat": "YYYY-Qn",
+          "unitLabel": "Annualized QoQ % Change",
+          "fredSeriesId": "A191RL1Q225SBEA",
+          "fredCompanionSeriesId": "GDPC1",
+          "beaTableName": "T10101",
+          "beaLineNumber": 1,
+          "beaPrimarySeriesCode": "A191RL",
+          "beaCompanionTableName": "T10106",
+          "beaCompanionSeriesCode": "A191RX",
+          "alfredVintageSupported": true,
+          "observationTransform": "direct_reported",
+          "ingestionMode": "off_browser_alfred_or_bea_archive",
+          "notes": "Preserves Advance (rev 0), Second (rev 1), Third (rev 2), and subsequent annual NIPA vintages separately."
+        },
+        {
+          "indicatorId": "usd-cclaims",
+          "code": "CCSA",
+          "primaryAgency": "Department of Labor (DOL)",
+          "cadence": "Weekly",
+          "referencePeriodFormat": "YYYY-MM-DD",
+          "unitLabel": "Persons (Claims Count, SA)",
+          "fredSeriesId": "CCSA",
+          "fredCompanionSeriesId": null,
+          "blsSeriesId": null,
+          "alfredVintageSupported": true,
+          "observationTransform": "direct_reported",
+          "ingestionMode": "off_browser_alfred_csv",
+          "notes": "Raw person counts (seasonally adjusted); 1-week reporting lag relative to ICSA."
+        },
+        {
+          "indicatorId": "usd-fomc",
+          "code": "FOMC-RATE",
+          "primaryAgency": "Federal Reserve Board (FOMC)",
+          "cadence": "Scheduled Cycle",
+          "referencePeriodFormat": "YYYY-MM-DD",
+          "unitLabel": "Upper Target Bound % (Range %)",
+          "fredSeriesId": "DFEDTARU",
+          "fredCompanionSeriesId": "DFEDTARL",
+          "alfredVintageSupported": false,
+          "observationTransform": "target_range_bounds",
+          "ingestionMode": "manual_official_statement_capture",
+          "notes": "Scalar actualValue stores upper target bound (%) for target-range decisions while preserving lower/upper bounds in local evidence. Announcement date must be distinguished from T+1 effective date; NY Fed EFFR is T+1 verification only."
+        }
+      ]
+    },
+    "batch_3": {
+      "label": "Restricted / Structural-Break / Manual Local Research Only",
+      "indicators": [
+        {
+          "indicatorId": "usd-adp",
+          "code": "ADP-EMP",
+          "primaryAgency": "ADP Research",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "Thousands of Private Jobs (MoM)",
+          "fredSeriesId": "ADPMNUSNERSA",
+          "fredCompanionSeriesId": null,
+          "legacyDiscontinuedSeriesId": "NPPTTL",
+          "legacyCoverageNote": "Legacy NPPTTL (Apr 2002 - May 2022, discontinued Jun 2022) uses an incompatible prior methodology. NEVER splice NPPTTL with modern ADPMNUSNERSA (Aug 2022+).",
+          "alfredVintageSupported": false,
+          "observationTransform": "manual_release_entry",
+          "ingestionMode": "manual_local_research_only",
+          "licensingRestriction": "ADP Terms prohibit public/commercial reuse and recurring automated access; automatic ingestion disabled.",
+          "notes": "Tracks modern Monthly NER methodology only, kept strictly separate from legacy NPPTTL. ADPMNUSNERSA reports SA level in persons while canonical unitLabel is monthly change in thousands of jobs."
+        },
+        {
+          "indicatorId": "usd-ism-mfg",
+          "code": "ISM-MFG",
+          "primaryAgency": "Institute for Supply Management (ISM)",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "Diffusion Index (50 Neutral)",
+          "fredSeriesId": null,
+          "fredCompanionSeriesId": null,
+          "alfredVintageSupported": false,
+          "observationTransform": "manual_release_entry",
+          "ingestionMode": "manual_local_research_only",
+          "licensingRestriction": "ISM removed PMI series from FRED in June 2016 and provides no free public REST API. Keep any manually sourced notes local only.",
+          "notes": "Do not redistribute proprietary ISM observations in public GitHub."
+        },
+        {
+          "indicatorId": "usd-ism-svc",
+          "code": "ISM-SVC",
+          "primaryAgency": "Institute for Supply Management (ISM)",
+          "cadence": "Monthly",
+          "referencePeriodFormat": "YYYY-MM",
+          "unitLabel": "Diffusion Index (50 Neutral)",
+          "fredSeriesId": null,
+          "fredCompanionSeriesId": null,
+          "alfredVintageSupported": false,
+          "observationTransform": "manual_release_entry",
+          "ingestionMode": "manual_local_research_only",
+          "licensingRestriction": "ISM removed Services/Non-Manufacturing PMI series from FRED in June 2016 and provides no free public REST API. Keep any manually sourced notes local only.",
+          "notes": "Do not redistribute proprietary ISM observations in public GitHub."
+        }
+      ]
+    }
+  },
+  "excludedInstruments": [
+    {
+      "symbol": "XAUUSD",
+      "reason": "Not in the canonical 14-symbol USD FX/index registry (rejected by classifyUsdMarketInstrument)."
+    },
+    {
+      "symbol": "DX-Y.NYB",
+      "reason": "Malformed/unsupported proxy ticker; rejected by CLEAN_INSTRUMENT_SYMBOL_PATTERN."
+    },
+    {
+      "symbol": "ICE:DXY",
+      "reason": "Malformed/unsupported exchange-prefixed proxy ticker."
+    },
+    {
+      "symbol": "$DXY",
+      "reason": "Malformed/unsupported symbol wrapper."
+    },
+    {
+      "symbol": "UDX/USD",
+      "reason": "Unsupported proxy symbol outside canonical 14-symbol registry."
+    },
+    {
+      "symbol": "DTWEXBGS",
+      "reason": "Daily-only Federal Reserve broad dollar index; no intraday 15m/30m/1h/4h reaction bars and not in canonical 14-symbol registry."
+    }
+  ]
+}

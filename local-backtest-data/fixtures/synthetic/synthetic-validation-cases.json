@@ -1,0 +1,275 @@
+{
+  "fixtureSuiteId": "stage4-step3-synthetic-normalization-v1",
+  "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+  "disclaimer": "All values, prices, timestamps, and records in this file are 100% SYNTHETIC test inputs. They are NOT real historical observations and MUST NOT be used for live scoring or research.",
+  "cases": [
+    {
+      "caseId": "SYNTH-01",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "Correct indicator mapping and canonical release ID",
+      "category": "indicator_mapping",
+      "expectedOutcome": "accept",
+      "input": {
+        "indicatorId": "usd-nfp",
+        "indicatorCode": "NFP",
+        "referencePeriod": "2024-01",
+        "releaseId": "usd-nfp__2024-01",
+        "unitLabel": "Thousands of Jobs (MoM)",
+        "fredSeriesId": "PAYEMS"
+      }
+    },
+    {
+      "caseId": "SYNTH-02",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "First-release vintage preserved separately",
+      "category": "first_release_vintage",
+      "expectedOutcome": "accept",
+      "input": {
+        "releaseId": "usd-nfp__2024-01",
+        "indicatorId": "usd-nfp",
+        "referencePeriod": "2024-01",
+        "releaseStatus": "released",
+        "actualValue": 100,
+        "previousPeriodValue": 90,
+        "revision": {
+          "revisionNumber": 0,
+          "vintageStatus": "first_release",
+          "revisedFromValue": null,
+          "sourceName": "SYNTHETIC_TEST_SOURCE"
+        }
+      }
+    },
+    {
+      "caseId": "SYNTH-03",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "Revised vintage kept distinct from first release",
+      "category": "revised_vintage",
+      "expectedOutcome": "accept",
+      "input": {
+        "firstRelease": {
+          "releaseId": "usd-nfp__2024-01",
+          "actualValue": 100,
+          "revisionNumber": 0,
+          "vintageStatus": "first_release",
+          "revisedFromValue": null
+        },
+        "revisedRelease": {
+          "releaseId": "usd-nfp__2024-01",
+          "releaseStatus": "revised",
+          "actualValue": 112,
+          "previousPeriodValue": 90,
+          "revision": {
+            "revisionNumber": 1,
+            "vintageStatus": "revised",
+            "revisedFromValue": 100,
+            "sourceName": "SYNTHETIC_TEST_SOURCE"
+          }
+        },
+        "invalidRev0MarkedRevised": {
+          "revisionNumber": 0,
+          "vintageStatus": "revised"
+        }
+      }
+    },
+    {
+      "caseId": "SYNTH-04",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "Missing consensus stays null and is never fabricated",
+      "category": "missing_consensus",
+      "expectedOutcome": "accept_with_null_consensus",
+      "input": {
+        "releaseId": "usd-cpi-headline__2024-01",
+        "indicatorId": "usd-cpi-headline",
+        "actualValue": 0.2,
+        "previousPeriodValue": 0.1,
+        "consensusValue": null,
+        "quarterlySpfMedianCandidate": 0.35,
+        "mustNotSubstituteSpfForEventConsensus": true
+      }
+    },
+    {
+      "caseId": "SYNTH-05",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "Invalid or missing publication timestamp rejected under strict mode",
+      "category": "invalid_release_timestamp",
+      "expectedOutcome": "reject",
+      "input": {
+        "malformedTimestamp": "2024-13-45T25:99:00Z",
+        "missingSourcePublished": {
+          "releaseStatus": "released",
+          "scheduledReleaseUtc": "2024-02-02T13:30:00Z",
+          "sourcePublishedUtc": null,
+          "requireSourcePublishedUtc": true,
+          "allowScheduledAnchorFallback": false
+        },
+        "conflictingRevisionTimestamp": {
+          "sourcePublishedUtc": "2024-02-02T13:30:00Z",
+          "revisionSourcePublishedUtc": "2024-02-02T13:31:00Z"
+        }
+      }
+    },
+    {
+      "caseId": "SYNTH-06",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "America/New_York DST offset resolution and spring-forward gap ambiguity",
+      "category": "dst_ambiguity",
+      "expectedOutcome": "resolve_valid_reject_ambiguous",
+      "input": {
+        "winterEst": {
+          "localDateTime": "2024-02-02T08:30:00",
+          "timezone": "America/New_York",
+          "expectedUtc": "2024-02-02T13:30:00Z"
+        },
+        "summerEdt": {
+          "localDateTime": "2024-07-05T08:30:00",
+          "timezone": "America/New_York",
+          "expectedUtc": "2024-07-05T12:30:00Z"
+        },
+        "nonExistentSpringForwardWallTime": {
+          "localDateTime": "2024-03-10T02:30:00",
+          "timezone": "America/New_York",
+          "expectedValid": false
+        },
+        "ambiguousFallBackWallTime": {
+          "localDateTime": "2024-11-03T01:30:00",
+          "timezone": "America/New_York",
+          "expectedAmbiguous": true,
+          "expectedCandidates": [
+            "2024-11-03T05:30:00Z",
+            "2024-11-03T06:30:00Z"
+          ]
+        }
+      }
+    },
+    {
+      "caseId": "SYNTH-07",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "Dukascopy UTC timestamp preserved with zero offset and non-Z offsets rejected",
+      "category": "dukascopy_utc",
+      "expectedOutcome": "preserve_utc",
+      "input": {
+        "source": "dukascopy",
+        "winterRawUtc": "2024-02-02T13:29:00Z",
+        "expectedWinterUtc": "2024-02-02T13:29:00Z",
+        "summerRawUtc": "2024-07-05T12:29:00Z",
+        "expectedSummerUtc": "2024-07-05T12:29:00Z",
+        "nonUtcOffsetRaw": "2024-02-02T08:29:00-05:00"
+      }
+    },
+    {
+      "caseId": "SYNTH-08",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "HistData fixed EST (UTC-5) conversion without DST and rollover rejection",
+      "category": "histdata_est_fixed",
+      "expectedOutcome": "add_fixed_5_hours",
+      "input": {
+        "source": "histdata",
+        "winterBarEst": "2024-02-02T08:29:00",
+        "expectedWinterUtc": "2024-02-02T13:29:00Z",
+        "summerBarEst": "2024-07-05T07:29:00",
+        "expectedSummerUtc": "2024-07-05T12:29:00Z",
+        "wrongDstShiftedSummerUtc": "2024-07-05T11:29:00Z",
+        "invalidRolloverBarEst": "2024-02-30T08:29:00"
+      }
+    },
+    {
+      "caseId": "SYNTH-09",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "P_pre uses last completed bar strictly before anchor T, never bar open at T, and rejects stale bars",
+      "category": "p_pre_calculation",
+      "expectedOutcome": "select_pre_release_close",
+      "input": {
+        "anchorTimestampUtc": "2024-02-02T13:30:00Z",
+        "stalenessToleranceMinutes": 5,
+        "bars": [
+          {
+            "barStartUtc": "2024-02-02T13:28:00Z",
+            "barEndUtc": "2024-02-02T13:29:00Z",
+            "open": 1.0870,
+            "close": 1.0872
+          },
+          {
+            "barStartUtc": "2024-02-02T13:29:00Z",
+            "barEndUtc": "2024-02-02T13:30:00Z",
+            "open": 1.0872,
+            "close": 1.0875
+          },
+          {
+            "barStartUtc": "2024-02-02T13:30:00Z",
+            "barEndUtc": "2024-02-02T13:31:00Z",
+            "open": 1.0840,
+            "close": 1.0825
+          }
+        ],
+        "staleBars": [
+          {
+            "barStartUtc": "2024-02-02T13:19:00Z",
+            "barEndUtc": "2024-02-02T13:20:00Z",
+            "open": 1.0860,
+            "close": 1.0865
+          }
+        ],
+        "expectedPriceAtRelease_P_pre": 1.0875,
+        "expectedSidecarReleaseTimePrice_P_rel": 1.0840,
+        "prohibitedAsPreReleasePrice": 1.0840
+      }
+    },
+    {
+      "caseId": "SYNTH-10",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "Missing post-event horizon price remains null without interpolation",
+      "category": "missing_post_event_price",
+      "expectedOutcome": "keep_null",
+      "input": {
+        "anchorTimestampUtc": "2024-02-02T13:30:00Z",
+        "priceAtRelease": 1.0875,
+        "horizonPrices": {
+          "priceAt15m": 1.0812,
+          "priceAt30m": 1.0801,
+          "priceAt1h": null,
+          "priceAt4h": 1.0788
+        },
+        "expectedInterpolated": false
+      }
+    },
+    {
+      "caseId": "SYNTH-11",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "Archive collection timestamp validation against event time and evaluation clock",
+      "category": "collected_at_utc_validation",
+      "expectedOutcome": "enforce_window",
+      "input": {
+        "releaseTimestampUtc": "2024-02-02T13:30:00Z",
+        "validPostEventDownload": {
+          "collectedAtUtc": "2026-12-20T18:00:00Z",
+          "evaluationAsOfUtc": "2026-12-25T00:00:00Z",
+          "expectedAccepted": true
+        },
+        "invalidBeforeRelease": {
+          "collectedAtUtc": "2024-02-02T13:29:00Z",
+          "evaluationAsOfUtc": "2026-12-25T00:00:00Z",
+          "expectedAccepted": false,
+          "expectedError": "COLLECTED_BEFORE_RELEASE"
+        },
+        "counterfactualReplayAfterEvalClock": {
+          "collectedAtUtc": "2026-12-20T18:00:00Z",
+          "evaluationAsOfUtc": "2024-02-10T00:00:00Z",
+          "expectedAcceptedWithTimestamp": false,
+          "expectedError": "FUTURE_SNAPSHOT_AFTER_EVALUATION",
+          "expectedAcceptedWhenOmittedForReplay": true
+        }
+      }
+    },
+    {
+      "caseId": "SYNTH-12",
+      "dataClassification": "SYNTHETIC_TEST_FIXTURE_NOT_REAL_DATA",
+      "title": "Rejection of XAUUSD and unsupported proxy symbols",
+      "category": "symbol_validation",
+      "expectedOutcome": "reject_unsupported_accept_canonical",
+      "input": {
+        "mustAccept": ["EURUSD", "USDJPY", "DXY"],
+        "mustReject": ["XAUUSD", "DX-Y.NYB", "ICE:DXY", "$DXY", "UDX/USD", "DTWEXBGS"]
+      }
+    }
+  ]
+}

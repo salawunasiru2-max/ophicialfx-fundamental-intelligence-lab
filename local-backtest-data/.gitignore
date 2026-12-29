@@ -1,0 +1,85 @@
+# ==============================================================================
+# OPHICIALFX — Local Historical Data Pipeline Workspace (.gitignore)
+# ==============================================================================
+# Blocks all raw downloads, normalized historical datasets, credentials,
+# proprietary research notes, and generated outputs from entering GitHub.
+# Keeps README.md, .env.example, config/series-mapping.json, templates/,
+# fixtures/synthetic/, and tests/ trackable for reproducible workflows.
+# ==============================================================================
+
+# Local-only data & generated output directories
+raw/
+normalized/
+reports/
+cache/
+tmp/
+
+# Downloaded archives and binary/tabular dataset files anywhere in this folder
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.gz
+*.bz2
+*.xz
+*.bi5
+*.parquet
+*.feather
+*.arrow
+*.sqlite
+*.db
+*.csv
+*.tsv
+*.xlsx
+*.xls
+*.pdf
+
+# Credentials, secrets, and local environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+*serviceAccount*.json
+*secret*.json
+
+# Generated audit manifests and validation reports (templates stay tracked)
+provenance_manifest.json
+*_validation.json
+validation_report.json
+
+# Unapproved JSON and TXT data/note files anywhere in this workspace
+*.json
+*.txt
+
+# OS / editor / runtime noise
+.DS_Store
+Thumbs.db
+*.log
+*.swp
+*.tmp
+
+# Explicit allowlist for reusable, non-sensitive scaffold artifacts
+!README.md
+!.gitignore
+!.env.example
+!config/
+!config/series-mapping.json
+!templates/
+!templates/*.template.json
+!fixtures/
+!fixtures/synthetic/
+!fixtures/synthetic/README.md
+!fixtures/synthetic/synthetic-validation-cases.json
+!tests/
+!tests/*.test.ts
+!scripts/
+!scripts/README.md
+!scripts/*.mjs
+!scripts/lib/
+!scripts/lib/.gitkeep
+!scripts/lib/*.ts

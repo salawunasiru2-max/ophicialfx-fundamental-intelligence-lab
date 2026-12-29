@@ -1,0 +1,36 @@
+{
+  "templateOnly": true,
+  "containsRealObservations": false,
+  "schemaVersion": "1.0",
+  "datasetId": "<replace-with-valid-dataset-id>",
+  "generatedAtUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+  "evaluationAsOfUtc": "<YYYY-MM-DDTHH:MM:SSZ>",
+  "importOptions": {
+    "requireSourcePublishedUtc": true,
+    "allowScheduledAnchorFallback": false,
+    "strictUnitLabelCheck": true
+  },
+  "overallStatus": "<PENDING | PASS | PASS_WITH_WARNINGS | FAIL>",
+  "counts": {
+    "releases": { "input": 0, "accepted": 0, "rejected": 0, "warnings": 0 },
+    "forecasts": { "input": 0, "accepted": 0, "rejected": 0, "warnings": 0 },
+    "marketSnapshots": { "input": 0, "accepted": 0, "rejected": 0, "warnings": 0 }
+  },
+  "ruleChecks": [
+    { "ruleId": "R01_VINTAGE_SEPARATION", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R02_NO_REVISED_OVER_FIRST_RELEASE", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R03_NO_FABRICATED_CONSENSUS", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R04_VERIFIED_RELEASE_TIMESTAMPS", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R05_HISTDATA_FIXED_EST_NO_DST", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R06_DUKASCOPY_UTC", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R07_P_PRE_MAPPED_TO_PRICE_AT_RELEASE", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R08_COMPLETED_POST_EVENT_BARS", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R09_NO_INTERPOLATED_PRICES", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R10_COLLECTED_AT_UTC_AND_EVAL_CLOCK", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R11_PROVENANCE_AND_JSON_REVISION_SOURCE_NAME", "status": "<PENDING | PASS | FAIL>", "details": "" },
+    { "ruleId": "R12_CANONICAL_IDS_AND_SYMBOLS_ONLY", "status": "<PENDING | PASS | FAIL>", "details": "" }
+  ],
+  "warnings": [],
+  "errors": [],
+  "blockers": []
+}
